@@ -65,12 +65,57 @@ def puzzle(rng: random.Random) -> list[list[int]]:
     return [[v if rng.random() < keep else 0 for v in row] for row in solved_grid(rng)]
 
 
-def load_fonts(extra_dirs: list[Path]) -> list[str]:
+_HELD_OUT_STEMS = (
+    "arialrounded", "georgia", "comic", "menlo", "monaco", "sfmono",
+    "optima", "skia", "couriernew", "impact",
+)
+_LINUX_FONT_DIRS = (Path("/usr/share/fonts"), Path("/usr/local/share/fonts"))
+_SKIP_FONT_TOKENS = ("italic", "oblique", "emoji", "symbol", "math", "dingbat", "webding", "wingding")
+_FONT_EXTS = {".ttf", ".ttc", ".otf"}
+
+
+def _is_usable_font(path: Path) -> bool:
+    """True when `path` is an upright, non-held-out font that renders 1-9 and A-G."""
+    lower = path.stem.lower().replace(" ", "").replace("-", "").replace("_", "")
+    if any(tok in lower for tok in _SKIP_FONT_TOKENS) or any(h in lower for h in _HELD_OUT_STEMS):
+        return False
+    try:
+        font = ImageFont.truetype(str(path), 24)
+        return all(font.getbbox(ch) is not None for ch in ("1", "9", "A", "G"))
+    except OSError:
+        return False
+
+
+def _discover_linux_fonts(dirs: tuple[Path, ...] = _LINUX_FONT_DIRS) -> list[str]:
+    found: list[str] = []
+    for root in dirs:
+        if not root.exists():
+            continue
+        for path in sorted(root.rglob("*")):
+            if path.suffix.lower() in _FONT_EXTS and _is_usable_font(path):
+                found.append(str(path))
+    return found
+
+
+def load_fonts(extra_dirs: list[Path], linux_dirs: tuple[Path, ...] = _LINUX_FONT_DIRS) -> list[str]:
     fonts = [f for f in SYSTEM_FONTS if Path(f).exists()]
-    for directory in extra_dirs:
-        fonts += [str(p) for p in sorted(directory.rglob("*.ttf")) if "Italic" not in p.name]
     if not fonts:
-        raise SystemExit("No fonts found; pass --fonts <dir with .ttf files>")
+        fonts = _discover_linux_fonts(linux_dirs)
+    seen = set(fonts)
+    for directory in extra_dirs:
+        if not directory.exists():
+            continue
+        for path in sorted(directory.rglob("*")):
+            if path.suffix.lower() not in _FONT_EXTS:
+                continue
+            if "italic" in path.name.lower() or "oblique" in path.name.lower():
+                continue
+            s = str(path)
+            if s not in seen and _is_usable_font(path):
+                seen.add(s)
+                fonts.append(s)
+    if not fonts:
+        raise SystemExit("No fonts found; pass --fonts <dir with .ttf/.otf/.ttc files>")
     return fonts
 
 

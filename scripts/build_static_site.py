@@ -28,7 +28,7 @@ STATIC_FILES = ("app.js", "style.css", "favicon.svg", "apple-touch-icon.png",
                 "icon-192.png", "icon-512.png", "icon-maskable-512.png")
 
 
-def build(out: Path, prefix: str, api_base: str) -> None:
+def build(out: Path, prefix: str, api_base: str, require_recognizer: bool = False) -> None:
     if out.exists():
         shutil.rmtree(out)
 
@@ -56,6 +56,11 @@ def build(out: Path, prefix: str, api_base: str) -> None:
         (out / "static").mkdir(parents=True, exist_ok=True)
         shutil.copy2(frontend / name, out / "static" / name)
     shutil.copytree(frontend / "articles" / "img", out / "static" / "articles" / "img")
+    recognizer_dist = REPO_ROOT / "recognizer" / "dist"
+    if recognizer_dist.is_dir() and (recognizer_dist / "recognizer.js").is_file():
+        shutil.copytree(recognizer_dist, out / "static" / "recognizer")
+    elif require_recognizer:
+        raise SystemExit(f"Missing browser recognizer bundle at {recognizer_dist}; run `cd recognizer && npm run build`.")
     shutil.copy2(frontend / "sw.js", out / "sw.js")
     (out / "sitemap.xml").write_text(i18n.sitemap(), encoding="utf-8")
     (out / "robots.txt").write_text(i18n.robots(), encoding="utf-8")
@@ -72,8 +77,10 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "_site")
     parser.add_argument("--prefix", default="", help="path the site is served under")
     parser.add_argument("--api", default=i18n.API_URL, help="origin of the API")
+    parser.add_argument("--require-recognizer", action="store_true",
+                        help="fail if recognizer/dist has not been built")
     args = parser.parse_args()
-    build(args.out, args.prefix.rstrip("/"), args.api.rstrip("/"))
+    build(args.out, args.prefix.rstrip("/"), args.api.rstrip("/"), require_recognizer=args.require_recognizer)
     print(f"Built {args.out}")
 
 

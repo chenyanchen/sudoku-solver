@@ -1,0 +1,40 @@
+-- D1 SQLite schema matching backend/records.py (1:1 migration from records.sqlite3).
+-- Privacy invariant: no IP addresses and no original file names are stored.
+
+CREATE TABLE IF NOT EXISTS readings (
+    id INTEGER PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    image_sha256 TEXT NOT NULL,
+    image_bytes INTEGER NOT NULL,
+    width INTEGER,
+    height INTEGER,
+    detector TEXT,
+    status TEXT,
+    grid TEXT,
+    latency_ms REAL NOT NULL,
+    ocr_model TEXT,
+    image_kept INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS readings_image ON readings (image_sha256);
+
+CREATE TABLE IF NOT EXISTS corrections (
+    id INTEGER PRIMARY KEY,
+    reading_id INTEGER NOT NULL REFERENCES readings (id),
+    created_at TEXT NOT NULL,
+    grid TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS rescores (
+    id INTEGER PRIMARY KEY,
+    image_sha256 TEXT NOT NULL,
+    reading_id INTEGER NOT NULL REFERENCES readings (id),
+    created_at TEXT NOT NULL,
+    version TEXT NOT NULL,
+    detector TEXT,
+    status TEXT,
+    grid TEXT,
+    latency_ms REAL NOT NULL,
+    ocr_model TEXT
+);
+CREATE INDEX IF NOT EXISTS rescores_image ON rescores (image_sha256);

@@ -1,0 +1,19 @@
+{
+  "name": "sudoku-recognizer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "tsc",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "onnxruntime-web": "1.31.1"
+  },
+  "devDependencies": {
+    "@techstark/opencv-js": "4.12.0-release.1",
+    "@types/node": "26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "7.0.2"
+  }
+}

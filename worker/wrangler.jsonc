@@ -1,0 +1,33 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "sudoku-solver-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-04",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  // Uncomment after attaching the custom domain in Cloudflare DNS/Workers:
+  // "routes": [
+  //   { "pattern": "sudokusolver-api.siliconseries.com", "custom_domain": true }
+  // ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "sudoku-solver-db",
+      "database_id": "9ec88452-b858-4cec-9a54-6bac8e790435"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "BUCKET",
+      "bucket_name": "sudoku-solver-data"
+    }
+  ],
+  "vars": {
+    "ALLOWED_ORIGINS": "https://sudokusolver.siliconseries.com,http://localhost:8000,http://127.0.0.1:8000",
+    "MAX_UPLOAD_BYTES": "10485760"
+  }
+}

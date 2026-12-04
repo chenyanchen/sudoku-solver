@@ -21,6 +21,7 @@ from .api.routes import _get_cnn_reader, router
 from .heap import return_large_frees
 
 _FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_RECOGNIZER_DIST = Path(__file__).resolve().parent.parent / "recognizer" / "dist"
 
 
 @asynccontextmanager
@@ -47,6 +48,8 @@ app.add_middleware(
 )
 
 app.include_router(router)
+if _RECOGNIZER_DIST.is_dir():
+    app.mount("/static/recognizer", StaticFiles(directory=str(_RECOGNIZER_DIST)), name="recognizer")
 app.mount("/static", StaticFiles(directory=str(_FRONTEND_DIR)), name="static")
 
 

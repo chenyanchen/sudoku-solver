@@ -24,28 +24,72 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-FONT_DIRS = [Path("/System/Library/Fonts"), Path("/System/Library/Fonts/Supplemental"), Path("/Library/Fonts"),
-             Path("/usr/share/fonts")]
+FONT_DIRS = [
+    Path("/System/Library/Fonts"),
+    Path("/System/Library/Fonts/Supplemental"),
+    Path("/Library/Fonts"),
+    Path("/usr/share/fonts"),
+    Path("/usr/local/share/fonts"),
+]
 FONT_NAMES = [
     "Arial", "Arial Bold", "Arial Narrow", "Helvetica", "HelveticaNeue", "Georgia", "Georgia Bold", "Times New Roman",
     "Times New Roman Bold", "Courier New", "Courier New Bold", "Verdana", "Verdana Bold", "Trebuchet MS", "Tahoma",
     "Futura", "Avenir", "Avenir Next", "DIN Alternate Bold", "DIN Condensed Bold", "Comic Sans MS", "Impact",
     "Gill Sans", "GillSans", "Rockwell", "Baskerville", "Didot", "Menlo", "Monaco", "Chalkboard", "Marker Felt",
-    "DejaVuSans", "DejaVuSerif", "LiberationSans-Regular", "LiberationSerif-Regular",
+    "DejaVuSans", "DejaVuSans-Bold", "DejaVuSerif", "DejaVuSerif-Bold", "DejaVuSansMono",
+    "LiberationSans-Regular", "LiberationSans-Bold", "LiberationSerif-Regular", "LiberationMono-Regular",
+    "NotoSans-Regular", "NotoSans-Bold", "NotoSerif-Regular", "Ubuntu-R", "Ubuntu-B", "FreeSans", "FreeSerif",
+    "Roboto-Regular", "Roboto-Bold",
 ]
+_FONT_EXTS = {".ttf", ".ttc", ".otf"}
+_SKIP_FONT_TOKENS = ("emoji", "symbol", "math", "dingbat", "webding", "wingding")
 
 
-def find_fonts() -> list[Path]:
-    found = []
+def _can_render_digits(path: Path) -> bool:
+    lower = path.stem.lower()
+    if any(tok in lower for tok in _SKIP_FONT_TOKENS):
+        return False
+    try:
+        font = ImageFont.truetype(str(path), 24)
+        return all(font.getbbox(ch) is not None for ch in ("1", "5", "9"))
+    except OSError:
+        return False
+
+
+def find_fonts(extra_dirs: list[Path] | None = None, font_dirs: list[Path] | None = None) -> list[Path]:
+    dirs = list(font_dirs if font_dirs is not None else FONT_DIRS)
+    # Build a stem -> Path index (recursively for Linux /usr/share/fonts subdirs).
+    index: dict[str, Path] = {}
+    for d in dirs:
+        if not d.exists():
+            continue
+        entries = d.iterdir() if str(d).startswith(("/System/", "/Library/")) else d.rglob("*")
+        for p in sorted(entries):
+            if p.is_file() and p.suffix.lower() in _FONT_EXTS and p.stem not in index:
+                index[p.stem] = p
+
+    found: list[Path] = []
+    seen: set[Path] = set()
     for name in FONT_NAMES:
-        for d in FONT_DIRS:
-            for ext in (".ttf", ".ttc", ".otf"):
-                if (d / f"{name}{ext}").exists():
-                    found.append(d / f"{name}{ext}")
-                    break
-            else:
-                continue
-            break
+        p = index.get(name)
+        if p is not None and p not in seen and _can_render_digits(p):
+            seen.add(p)
+            found.append(p)
+
+    # On Linux/Colab where macOS fonts are absent, fall back to any usable system fonts.
+    if len(found) < 8:
+        for p in index.values():
+            if p not in seen and _can_render_digits(p):
+                seen.add(p)
+                found.append(p)
+
+    for directory in extra_dirs or []:
+        if not directory.exists():
+            continue
+        for p in sorted(directory.rglob("*")):
+            if p.is_file() and p.suffix.lower() in _FONT_EXTS and p not in seen and _can_render_digits(p):
+                seen.add(p)
+                found.append(p)
     return found
 
 
@@ -389,9 +433,11 @@ def main() -> int:
     parser.add_argument("--count", type=int, default=6000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "data" / "synth_corner")
+    parser.add_argument("--fonts", type=Path, action="append", default=[],
+                        help="Extra directories with .ttf/.otf/.ttc fonts (useful on Linux/Colab)")
     args = parser.parse_args()
 
-    fonts = find_fonts()
+    fonts = find_fonts(extra_dirs=args.fonts)
     print(f"{len(fonts)} fonts")
     (args.out / "images").mkdir(parents=True, exist_ok=True)
     rows = []
