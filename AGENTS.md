@@ -17,7 +17,10 @@ uv run pytest tests/test_pipeline.py -k <name> # single test
 uv run uvicorn backend.main:app --reload       # local web app (http://localhost:8000)
 uv run --extra screen python -m screen_monitor --debug
 CORNER_CNN_MODEL=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling python -m ml_backend --port 9090
-deploy/deploy.sh <host>                        # deploys committed HEAD via git archive, restarts, rescores
+cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX recognizer bundle
+cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
+uv run python scripts/sync_data.py status --split train      # R2 data lake sync (train/testset/uploads/assets)
+deploy/deploy.sh <host>                        # legacy VPS deploy (ships committed HEAD via git archive)
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
@@ -33,8 +36,10 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
   Images larger than `MAX_READ_SIDE` (2560px) scale down first.
 - **Solver (`backend/solver/backtracking.py`)**: 9×9 and 16×16 with a 100K-node budget (budget exhaustion counts as non-unique). Ambiguous puzzles still return a solution plus `undetermined` cells.
 - **Web & deployment**:
-  - `backend/i18n.py` renders `/` and `/zh/` locally and for GitHub Pages (`scripts/build_static_site.py`, triggered by `.github/workflows/pages.yml` on `frontend/`, `backend/i18n.py`, or the build script).
-  - Do not add IP access logging (privacy policy). Keep ORT's CPU arena disabled and `backend/heap.py` intact for the 2 GB VPS.
+  - **Browser recognition (`recognizer/`)**: TypeScript/WASM/ONNX port of `read_image` + `solver.ts` bundled into `static/recognizer/`. `frontend/app.js` runs recognition & solving in a module Web Worker and uploads readings/corrections to the Cloudflare Worker (`worker/`).
+  - **Cloudflare Worker (`worker/`)**: Stores readings/corrections/rescores in D1 (`sudoku-solver-db`, schema matches `backend/records.py`) and deduplicated uploads in R2 (`sudoku-solver-data` under `uploads/`).
+  - `backend/i18n.py` renders `/` and `/zh/` locally and for GitHub Pages (`scripts/build_static_site.py`, triggered by `.github/workflows/pages.yml` on `frontend/`, `recognizer/`, `models/releases/`, `backend/i18n.py`, or the build script).
+  - Do not add IP access logging (privacy policy). Keep ORT's CPU arena disabled and `backend/heap.py` intact when running the Python server.
 - **Legacy code**: `camera_monitor/` and `backend/cv/yolo_detector.py` (plus YOLO scripts) are legacy—YOLO weights were removed; do not extend or imitate them.
 
 ## Data & Model Discipline
@@ -42,7 +47,8 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 - **Test set (`data/testset/`)**: Report only—**never** train on it, tune to it, gate on it, or copy its images into `data/labels/` (`tests/test_testset.py` enforces separation).
 - **Labels & corners (`data/labels/`)**: Every entry in `sudoku_labels.json` must have ≥1 solution. Train only on human-reviewed corners (`sudoku_corners.csv`), never predicted corners. Synthetic datasets (`data/synth_*`) are training-only.
 - **Release gate**: `scripts/release_model.py` requires exact post-decode reads on every labeled image (`eval_cnn_ocr.py --strict`). Also verify raw (pre-decode) errors do not regress, `pytest` passes, and for Corner CNN changes run `eval_cnn_ocr.py --strict` with `CORNER_CNN_MODEL_PATH=<candidate>`.
-- **Experiment hygiene**: Compare runs on one device (MPS vs CPU differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
+- **Experiment hygiene**: Compare runs on one device (MPS vs CPU vs CUDA differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
+- **R2 data lake & Colab training**: Bucket `sudoku-solver-data` uses 4 isolated prefixes (`uploads/`, `datasets/train/`, `datasets/testset/`, `assets/`), synced via `scripts/sync_data.py` (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Colab GPU workflow lives in `notebooks/train_colab.ipynb`.
 - **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar.
 
 ## Key Environment Variables

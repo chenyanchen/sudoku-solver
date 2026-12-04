@@ -7,6 +7,8 @@ on:
     branches: [main]
     paths:
       - frontend/**
+      - recognizer/**
+      - models/releases/**
       - backend/i18n.py
       - scripts/build_static_site.py
       - .github/workflows/pages.yml
@@ -32,7 +34,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python scripts/build_static_site.py --out _site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: recognizer/package-lock.json
+      - working-directory: recognizer
+        run: npm ci && npm run build
+      - run: python scripts/build_static_site.py --out _site --require-recognizer
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

@@ -73,7 +73,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits you corrected. "
                          "No IP address and no file name. Images are used only to improve recognition "
                          "and are never published.",
-        "footer": "Recognition: OpenCV, a grid-corner CNN and a digit CNN, running on our server.",
+        "footer": "Recognition: OpenCV, a grid-corner CNN and a digit CNN, running in your browser.",
         "how_link": "How the recognition works",
     },
     "zh": {
@@ -115,7 +115,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_q": "你们会保存什么？",
         "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字。不记录 IP 地址和文件名。"
                          "图片只用于改进识别，不会公开。",
-        "footer": "识别：OpenCV、网格角点 CNN 与数字 CNN，运行在我们的服务器上。",
+        "footer": "识别：OpenCV、网格角点 CNN 与数字 CNN，运行在你的浏览器中。",
         "how_link": "识别是怎么做的",
     },
 }

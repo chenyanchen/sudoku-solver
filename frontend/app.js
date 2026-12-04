@@ -53,10 +53,15 @@ class SudokuSolver {
         this.puzzleHint = document.getElementById('puzzleHint');
         this.selectedFile = null;
         this.token = null;           // authorizes feedback on the current reading
+        this.recordPromise = null;   // in-flight /api/v1/readings upload
         this.recognized = null;      // givens as recognized
         this.manual = false;         // the puzzle was typed in, not recognized
         this.solution = null;        // { givens, solved } of the last solution shown
         this.size = 9;               // cells per side of the puzzle shown
+        this.worker = null;          // browser recognizer module worker
+        this.workerFailed = false;
+        this.workerNextId = 1;
+        this.workerPending = new Map();
 
         this.init();
     }
@@ -180,6 +185,79 @@ class SudokuSolver {
         reader.readAsDataURL(file);
     }
 
+    getWorker() {
+        if (this.workerFailed || typeof Worker === 'undefined') return null;
+        if (!this.worker) {
+            try {
+                const worker = new Worker(SITE.prefix + '/static/recognizer/recognizer.js', { type: 'module' });
+                worker.onmessage = ({ data }) => {
+                    if (!data || data.id == null) return;
+                    const pending = this.workerPending.get(data.id);
+                    if (!pending) return;
+                    this.workerPending.delete(data.id);
+                    if (data.error) pending.reject(new Error(data.error));
+                    else pending.resolve(data);
+                };
+                worker.onerror = () => {
+                    this.workerFailed = true;
+                    this.worker = null;
+                    for (const pending of this.workerPending.values()) {
+                        pending.reject(new Error('Browser recognizer failed to load'));
+                    }
+                    this.workerPending.clear();
+                };
+                this.worker = worker;
+            } catch {
+                this.workerFailed = true;
+                return null;
+            }
+        }
+        return this.worker;
+    }
+
+    callWorker(payload) {
+        const worker = this.getWorker();
+        if (!worker) return Promise.reject(new Error('Browser recognizer unavailable'));
+        const id = this.workerNextId++;
+        return new Promise((resolve, reject) => {
+            this.workerPending.set(id, { resolve, reject });
+            worker.postMessage({ id, ...payload });
+        });
+    }
+
+    uploadReading(file, { reading, width, height, ms, ocrModel }) {
+        const formData = new FormData();
+        formData.append('image', file);
+        formData.append('metadata', JSON.stringify({
+            detector: reading ? reading.detector : null,
+            status: reading ? reading.recognition.status : null,
+            grid: reading ? reading.recognition.grid : null,
+            latency_ms: Math.round(ms * 10) / 10,
+            ocr_model: ocrModel || null,
+            width,
+            height,
+        }));
+        return fetch(SITE.api + '/api/v1/readings', { method: 'POST', body: formData })
+            .then((resp) => (resp.ok ? resp.json() : null))
+            .then((data) => {
+                if (data && data.token) this.token = data.token;
+                this.loadStats();
+            })
+            .catch(() => {
+                // Telemetry/upload recording is non-blocking; solving still succeeds.
+            });
+    }
+
+    displayPreviewRgba(preview) {
+        const canvas = document.createElement('canvas');
+        canvas.width = preview.width;
+        canvas.height = preview.height;
+        const ctx = canvas.getContext('2d');
+        ctx.putImageData(new ImageData(preview.rgba, preview.width, preview.height), 0, 0);
+        this.detectedImage.src = canvas.toDataURL('image/png');
+        this.detectedCard.style.display = 'block';
+    }
+
     async solvePuzzle() {
         if (!this.selectedFile) {
             this.showMessage(t('noImage'), 'error');
@@ -189,35 +267,67 @@ class SudokuSolver {
         this.setLoading(true);
         this.clearMessages();
         this.token = null;
+        this.recordPromise = null;
 
         try {
-            const formData = new FormData();
-            formData.append('image', this.selectedFile);
+            let usedBrowser = false;
+            if (!this.workerFailed) {
+                try {
+                    const reply = await this.callWorker({ file: this.selectedFile });
+                    usedBrowser = true;
+                    this.recordPromise = this.uploadReading(this.selectedFile, reply);
 
-            const recResp = await fetch(SITE.api + '/api/v1/sudoku:recognize', { method: 'POST', body: formData });
-            if (!recResp.ok) {
-                const err = await recResp.json().catch(() => ({}));
-                this.showMessage(err.detail || t('uploadFailed', { status: recResp.status }), 'error');
-                return;
+                    if (reply.preview) {
+                        this.displayPreviewRgba(reply.preview);
+                    }
+                    if (!reply.reading || !reply.reading.recognition || !reply.reading.recognition.grid) {
+                        this.showMessage(t('noGrid'), 'warning');
+                        return;
+                    }
+
+                    const grid = reply.reading.recognition.grid;
+                    this.recognized = grid;
+                    this.setPuzzleMode();
+                    this.displayEditableGrid(grid);
+                    this.displayGrid(null, 'solvedGrid');
+                    this.resultsSection.style.display = 'block';
+
+                    await this.solve(grid, t('solved'));
+                } catch {
+                    if (usedBrowser) throw new Error('Browser recognition failed');
+                    // Worker assets unavailable (e.g., local FastAPI dev without recognizer/dist): fall back to server.
+                }
             }
-            const recData = await recResp.json();
-            this.token = recData.token;
 
-            if (recData.detected_image) {
-                this.displayDetectedGrid(recData.detected_image);
+            if (!usedBrowser) {
+                const formData = new FormData();
+                formData.append('image', this.selectedFile);
+
+                const recResp = await fetch(SITE.api + '/api/v1/sudoku:recognize', { method: 'POST', body: formData });
+                if (!recResp.ok) {
+                    const err = await recResp.json().catch(() => ({}));
+                    this.showMessage(err.detail || t('uploadFailed', { status: recResp.status }), 'error');
+                    return;
+                }
+                const recData = await recResp.json();
+                this.token = recData.token;
+
+                if (recData.detected_image) {
+                    this.displayDetectedGrid(recData.detected_image);
+                }
+                if (!recData.success || !recData.grid) {
+                    this.showMessage(t('noGrid'), 'warning');
+                    return;
+                }
+
+                this.recognized = recData.grid;
+                this.setPuzzleMode();
+                this.displayEditableGrid(recData.grid);
+                this.displayGrid(null, 'solvedGrid');
+                this.resultsSection.style.display = 'block';
+
+                await this.solve(recData.grid, t('solved'));
             }
-            if (!recData.success || !recData.grid) {
-                this.showMessage(t('noGrid'), 'warning');
-                return;
-            }
-
-            this.recognized = recData.grid;
-            this.setPuzzleMode();
-            this.displayEditableGrid(recData.grid);
-            this.displayGrid(null, 'solvedGrid');
-            this.resultsSection.style.display = 'block';
-
-            await this.solve(recData.grid, t('solved'));
         } catch (error) {
             this.showMessage(t('network', { error: error.message }), 'error');
         } finally {
@@ -236,24 +346,43 @@ class SudokuSolver {
             this.showMessage(t('tooFewGivens'), 'warning');
             return;
         }
-        if (this.token) {
-            // The corrected givens are training data; failures here do not block solving.
-            fetch(SITE.api + '/api/v1/sudoku:feedback', {
+        const sendFeedback = async () => {
+            if (!this.token && this.recordPromise) {
+                await this.recordPromise;
+            }
+            if (!this.token) return;
+            await fetch(SITE.api + '/api/v1/sudoku:feedback', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ token: this.token, grid: { cells: grid } }),
-            }).then(() => this.loadStats()).catch(() => {});
+            });
+            this.loadStats();
+        };
+        if (this.token || this.recordPromise) {
+            // The corrected givens are training data; failures here do not block solving.
+            sendFeedback().catch(() => {});
         }
         await this.solve(grid, t(this.manual ? 'solved' : 'solvedCorrected'));
     }
 
     async solve(grid, successMessage) {
-        const resp = await fetch(SITE.api + '/api/v1/sudoku:solve', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ grid: { cells: grid } }),
-        });
-        const data = await resp.json();
+        let data = null;
+        if (!this.workerFailed) {
+            try {
+                const reply = await this.callWorker({ solve: grid });
+                data = reply.solved;
+            } catch {
+                // Fall back to API solver when worker is unavailable.
+            }
+        }
+        if (!data) {
+            const resp = await fetch(SITE.api + '/api/v1/sudoku:solve', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ grid: { cells: grid } }),
+            });
+            data = await resp.json();
+        }
         if (data.success && data.solved) {
             // Several solutions: one is shown, and the cells whose value
             // differs between them are hatched (the puzzle's app may expect
