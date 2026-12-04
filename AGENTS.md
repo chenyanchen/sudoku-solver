@@ -1,0 +1,53 @@
+# AGENTS.md
+
+Sudoku solver that reads a puzzle from an image (FastAPI web app, macOS screen overlay, Label Studio ML Backend). Python 3.13, `uv`. No linter or formatter is configured.
+
+Pipeline: **detect grid → warp 450×450 → `backend/ocr/pipeline.recognize()` (OCR → decode → unique solution) → display**
+
+Use the exact domain terms in `GLOSSARY.md` (`givens`, `reading`, `unique reading`, `misread`, `ambiguous`, `unsolvable`, `release gate`, `test set`). `README.md` is partly outdated—trust the code and this file over it.
+
+## Commands
+
+```bash
+uv sync --extra dev          # pytest + labeling deps; other extras: ml, labeling, screen, viz
+export CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx   # required by web app, monitors, tests
+
+uv run pytest                                  # all tests (ml tests skipped without --extra ml)
+uv run pytest tests/test_pipeline.py -k <name> # single test
+uv run uvicorn backend.main:app --reload       # local web app (http://localhost:8000)
+uv run --extra screen python -m screen_monitor --debug
+CORNER_CNN_MODEL=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling python -m ml_backend --port 9090
+deploy/deploy.sh <host>                        # deploys committed HEAD via git archive, restarts, rescores
+```
+
+Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
+
+## Architecture & Invariants
+
+- **Single OCR→solve path (`backend/ocr/pipeline.py`)**: Shared by all front ends, training, and eval. Training and inference must share `prepare_grid_for_ocr` and architectures in `backend/ocr/model_arch.py` and `backend/cv/corner_cnn_arch.py`.
+- **Reading cascade (`backend/api/routes.py: read_image`)**: A reading is trusted only if it has a **unique solution**. Candidates run in order until one does:
+  1. OpenCV contours (full res → 1280px; `snap_to_lattice` only after no scale yields a regular grid).
+  2. Corner CNN (`backend/cv/corner_cnn_detector.py`, skips regularity check; `refine` wins on same solution with more givens).
+  3. 16×16 (`_read_16x16`), only when no 9×9 reading is unique; never overrides a unique 9×9 reading.
+  4. ±90° rotation fallback (kept only if unique).
+  Images larger than `MAX_READ_SIDE` (2560px) scale down first.
+- **Solver (`backend/solver/backtracking.py`)**: 9×9 and 16×16 with a 100K-node budget (budget exhaustion counts as non-unique). Ambiguous puzzles still return a solution plus `undetermined` cells.
+- **Web & deployment**:
+  - `backend/i18n.py` renders `/` and `/zh/` locally and for GitHub Pages (`scripts/build_static_site.py`, triggered by `.github/workflows/pages.yml` on `frontend/`, `backend/i18n.py`, or the build script).
+  - Do not add IP access logging (privacy policy). Keep ORT's CPU arena disabled and `backend/heap.py` intact for the 2 GB VPS.
+- **Legacy code**: `camera_monitor/` and `backend/cv/yolo_detector.py` (plus YOLO scripts) are legacy—YOLO weights were removed; do not extend or imitate them.
+
+## Data & Model Discipline
+
+- **Test set (`data/testset/`)**: Report only—**never** train on it, tune to it, gate on it, or copy its images into `data/labels/` (`tests/test_testset.py` enforces separation).
+- **Labels & corners (`data/labels/`)**: Every entry in `sudoku_labels.json` must have ≥1 solution. Train only on human-reviewed corners (`sudoku_corners.csv`), never predicted corners. Synthetic datasets (`data/synth_*`) are training-only.
+- **Release gate**: `scripts/release_model.py` requires exact post-decode reads on every labeled image (`eval_cnn_ocr.py --strict`). Also verify raw (pre-decode) errors do not regress, `pytest` passes, and for Corner CNN changes run `eval_cnn_ocr.py --strict` with `CORNER_CNN_MODEL_PATH=<candidate>`.
+- **Experiment hygiene**: Compare runs on one device (MPS vs CPU differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
+- **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar.
+
+## Key Environment Variables
+
+- `CNN_MODEL_PATH`: **required** for web app, tests, and monitors.
+- `CNN16_MODEL_PATH`, `CORNER_CNN_MODEL_PATH`: web overrides (default to `models/releases/` symlinks).
+- `CORNER_CNN_MODEL`: **required** by `ml_backend/` (needs `.meta.json` sidecars alongside models).
+- `SUDOKU_DATA_DIR`: enables SQLite `records.sqlite3` and SHA-256 upload storage (leave unset locally to disable writes).
