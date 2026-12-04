@@ -1,5 +1,7 @@
 """mlruns/ records no absolute paths, so runs survive moving the repo."""
 
+import os
+
 import mlflow
 import pytest
 
@@ -38,3 +40,9 @@ def test_refuses_to_run_outside_the_repo_root(repo, monkeypatch):
     monkeypatch.chdir(repo.parent)
     with pytest.raises(SystemExit):
         _tracking.use_repo_mlruns("experiment")
+
+
+def test_enables_mlflow_file_store_opt_in(repo, monkeypatch):
+    monkeypatch.delenv("MLFLOW_ALLOW_FILE_STORE", raising=False)
+    _tracking.use_repo_mlruns()
+    assert os.environ.get("MLFLOW_ALLOW_FILE_STORE") == "true"
