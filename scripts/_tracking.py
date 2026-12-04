@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -22,6 +23,8 @@ def use_repo_mlruns(experiment: str | None = None) -> None:
     """
     if Path.cwd().resolve() != REPO_ROOT:
         raise SystemExit(f"Run from the repo root ({REPO_ROOT}): MLflow resolves paths in mlruns/ against it.")
+    # Newer MLflow releases reject FileStore (`./mlruns`) unless explicitly opted in.
+    os.environ.setdefault("MLFLOW_ALLOW_FILE_STORE", "true")
     mlflow.set_tracking_uri(MLRUNS)
     if experiment is None:
         return
