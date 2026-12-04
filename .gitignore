@@ -239,5 +239,11 @@ runs/
 data/testset/local
 data/raw/images/local
 data/production/
+data/assets/
 
 .DS_Store
+
+# Browser recognizer & Cloudflare Worker
+node_modules/
+recognizer/dist/
+worker/.wrangler/
