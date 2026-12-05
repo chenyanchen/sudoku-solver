@@ -1,0 +1,375 @@
+"""Train the 9x9 OCR CNN on a Colab GPU runtime created by the Colab CLI, then release it.
+
+One command: create a runtime, clone the pushed HEAD, pull training images from
+R2, train N random seeds, export + run the strict release gate on each, download
+everything to data/assets/runs/<tag>/, import the runs into the local mlruns/,
+and stop the runtime (always, even on failure or Ctrl-C, unless --keep).
+
+The runtime is the CLI's own (`colab new`), never a browser notebook's.
+
+Needs:
+    - Colab CLI (`uv tool install google-colab-cli`), authenticated.
+    - HEAD committed and pushed (the VM clones it from GitHub).
+    - R2 credentials: R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY from the environment, else from the macOS keychain
+      (service `sudoku-solver-r2`, account = variable name):
+          security add-generic-password -s sudoku-solver-r2 -a R2_BUCKET -w
+      They reach the VM as an uploaded 0600 file, never as code: `colab exec`
+      writes the code it runs (and `--env` values) to its local history log.
+
+Usage:
+    uv run python scripts/colab_train.py --version 5.6.2
+    uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
+
+Then release one run that passed the gate:
+    uv run --extra ml python scripts/release_model.py cnn --version <YYYYMMDD.N> --run-id <id>
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REPO_URL = "https://github.com/chenyanchen/sudoku-solver.git"
+REMOTE_REPO = "/content/sudoku-solver"
+REMOTE_OUT = "/content/out"
+R2_VARS = ("R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+KEYCHAIN_SERVICE = "sudoku-solver-r2"
+EXPERIMENT = "sudoku-cnn-ocr"
+# Colab images ship torch with CUDA; these are the rest of the `ml` extra the
+# OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
+REMOTE_DEPS = "timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
+RC_SENTINEL = "__COLAB_TRAIN_RC__="
+
+
+def log(msg: str) -> None:
+    print(f"[colab_train] {msg}", flush=True)
+
+
+def git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO_ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def colab_bin() -> str:
+    found = shutil.which("colab") or str(Path.home() / ".local/bin/colab")
+    if not Path(found).exists():
+        raise SystemExit("Colab CLI not found: uv tool install google-colab-cli")
+    return found
+
+
+def r2_credentials() -> dict[str, str]:
+    creds = {}
+    for var in R2_VARS:
+        value = os.environ.get(var, "").strip()
+        if not value and sys.platform == "darwin":
+            proc = subprocess.run(
+                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", var, "-w"],
+                capture_output=True, text=True,
+            )
+            value = proc.stdout.strip() if proc.returncode == 0 else ""
+        if not value:
+            raise SystemExit(
+                f"{var} is not set and not in the keychain; add it with:\n"
+                f"  security add-generic-password -s {KEYCHAIN_SERVICE} -a {var} -w"
+            )
+        creds[var] = value
+    return creds
+
+
+class Runtime:
+    """A Colab CLI session; `sh` runs bash on the VM and fails on a nonzero exit."""
+
+    def __init__(self, name: str, gpu: str):
+        self.colab = colab_bin()
+        self.name = name
+        self.gpu = gpu
+
+    def cli(
+        self, *args: str, stdin: str | None = None, check: bool = True, timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
+        try:
+            proc = subprocess.run([self.colab, *args], input=stdin, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"colab {args[0]} timed out after {timeout:.0f}s") from None
+        if check and proc.returncode != 0:
+            raise RuntimeError(f"colab {args[0]} failed ({proc.returncode}): {proc.stdout[-2000:]}{proc.stderr[-2000:]}")
+        return proc
+
+    def create(self) -> None:
+        log(f"creating runtime {self.name} ({self.gpu})")
+        accel = [] if self.gpu.upper() == "CPU" else ["--gpu", self.gpu]
+        self.cli("new", "-s", self.name, *accel)
+        # Colab CLI 0.8.0: the first exec on a fresh runtime can hang forever when
+        # its kernel start times out and retries (the retry's websocket is never
+        # read). Warm the kernel with short, watched execs until one returns.
+        for attempt in range(1, 6):
+            try:
+                self.cli("exec", "-s", self.name, "--timeout", "0", stdin="print(1)", timeout=90)
+                return
+            except RuntimeError as e:
+                log(f"warm-up exec {attempt}/5: {e}")
+        raise RuntimeError("runtime never answered an exec")
+
+    def stop(self) -> None:
+        log(f"stopping runtime {self.name}")
+        try:
+            self.cli("stop", "-s", self.name, check=False, timeout=120)
+        except RuntimeError as e:
+            log(f"stop failed: {e}; check `colab sessions` and stop it by hand")
+
+    def sh(self, script: str, *, quiet: bool = False, timeout: float = 1800) -> str:
+        """Run a bash script in REMOTE_REPO (or /content before the clone).
+
+        `colab exec` exits 0 even when the remote code raises, so the exit
+        status comes back as a sentinel line.
+        """
+        code = (
+            "import os, subprocess\n"
+            f"cwd = {REMOTE_REPO!r} if os.path.isdir({REMOTE_REPO!r}) else '/content'\n"
+            f"p = subprocess.run({script!r}, shell=True, executable='/bin/bash', cwd=cwd,"
+            " stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
+            "print(p.stdout[-20000:])\n"
+            f"print({RC_SENTINEL!r} + str(p.returncode))\n"
+        )
+        proc = self.cli("exec", "-s", self.name, "--timeout", "0", stdin=code, timeout=timeout)
+        out = proc.stdout
+        match = re.search(re.escape(RC_SENTINEL) + r"(-?\d+)", out)
+        body = out[: match.start()] if match else out
+        if not match or match.group(1) != "0":
+            raise RuntimeError(f"remote command failed (rc={match.group(1) if match else '?'}):\n{body[-4000:]}")
+        if not quiet and body.strip():
+            print(body.rstrip(), flush=True)
+        return body
+
+    def upload(self, local: Path, remote: str) -> None:
+        self.cli("upload", "-s", self.name, str(local), remote, timeout=300)
+
+    def download(self, remote: str, local: Path) -> None:
+        self.cli("download", "-s", self.name, remote, str(local), timeout=900)
+
+
+def setup(rt: Runtime, sha: str, creds: dict[str, str]) -> None:
+    log(f"cloning {sha[:7]} and installing deps")
+    rt.sh(
+        "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
+        f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO}; git checkout -q {sha};"
+        f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1"
+    )
+    with tempfile.NamedTemporaryFile("w", delete=False, prefix="r2env-") as f:
+        os.chmod(f.name, 0o600)
+        f.write("".join(f"export {k}={shlex.quote(v)}\n" for k, v in creds.items()))
+    try:
+        rt.upload(Path(f.name), "/root/.r2env")
+    finally:
+        os.unlink(f.name)
+    log("pulling training images from R2")
+    rt.sh(
+        "set -eo pipefail; chmod 600 /root/.r2env; . /root/.r2env;"
+        " python scripts/sync_data.py pull --split train | tail -3; rm -f /root/.r2env"
+    )
+
+
+def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
+    runner = "\n".join([
+        "#!/bin/bash",
+        f"cd {REMOTE_REPO}",
+        "mkdir -p /content/logs",
+        "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 30 > /content/logs/gpu.csv 2>&1 &",
+        "GPUMON=$!",
+        f"for SEED in {' '.join(map(str, seeds))}; do",
+        '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
+        "  T0=$(date +%s)",
+        "  PYTHONUNBUFFERED=1 python scripts/train_cnn_ocr.py"
+        f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
+        f" --corner-jitter-copies {args.corner_jitter_copies} --seed $SEED"
+        " > /content/logs/train_$SEED.log 2>&1",
+        "  RC=$?",
+        '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
+        "done",
+        "kill $GPUMON",
+        "echo ALLDONE >> /content/logs/progress.txt",
+    ])
+    log(f"training seeds {seeds} in the background on the VM")
+    rt.sh(
+        f"set -e; mkdir -p /content/logs; cat > /content/logs/train.sh <<'SH'\n{runner}\nSH\n"
+        "chmod +x /content/logs/train.sh;"
+        " setsid nohup /content/logs/train.sh > /content/logs/train.out 2>&1 < /dev/null & sleep 2",
+        quiet=True,
+    )
+    seen: set[str] = set()
+    failures = 0
+    while True:
+        time.sleep(args.poll)
+        try:
+            status = rt.sh(
+                "cat /content/logs/progress.txt;"
+                " f=$(ls -t /content/logs/train_*.log 2>/dev/null | head -1);"
+                ' [ -n "$f" ] && grep -E "^epoch=" "$f" | tail -1 | cut -c1-80; true',
+                quiet=True,
+                timeout=180,
+            )
+            failures = 0
+        except RuntimeError as e:
+            failures += 1
+            log(f"poll failed ({failures}/5): {str(e)[:200]}")
+            if failures >= 5:
+                raise
+            continue
+        for line in status.splitlines():
+            line = line.strip()
+            if line.startswith(("START", "END")) and line not in seen:
+                seen.add(line)
+                log(line)
+        epoch = [l for l in status.splitlines() if l.startswith("epoch=")]
+        if epoch:
+            print(f"    {epoch[-1]}", flush=True)
+        if "ALLDONE" in status:
+            break
+
+
+def export_and_gate(rt: Runtime, seeds: list[int]) -> None:
+    log("exporting ONNX and running the strict release gate on each seed")
+    rt.sh(
+        f"mkdir -p {REMOTE_OUT}; for SEED in {' '.join(map(str, seeds))}; do"
+        " RUN=$(grep -lx \"$SEED\" mlruns/*/*/params/seed | head -1 | cut -d/ -f1-3);"
+        ' [ -z "$RUN" ] && { echo "seed $SEED: no run"; continue; };'
+        " CK=$(ls $RUN/artifacts/*.pt | head -1);"
+        f" M={REMOTE_OUT}/seed$SEED.onnx;"
+        ' python scripts/export_cnn_onnx.py --checkpoint "$CK" --output $M > /dev/null 2>&1 || { echo "seed $SEED: export failed"; continue; };'
+        f" CNN_MODEL_PATH=$M python scripts/eval_cnn_ocr.py --cnn-model $M --strict"
+        f" --output-json {REMOTE_OUT}/seed${{SEED}}_gate.json > {REMOTE_OUT}/seed${{SEED}}_gate.log 2>&1;"
+        ' echo "seed $SEED: gate rc=$?";'
+        f" done; cp /content/logs/* {REMOTE_OUT}/;"
+        f" tar -czf /content/colab_out.tgz -C /content out -C {REMOTE_REPO} mlruns"
+    )
+
+
+def import_runs(src_mlruns: Path) -> dict[str, Path]:
+    """Copy the VM's runs into the local experiment of the same name; return seed -> run dir."""
+    local = REPO_ROOT / "mlruns"
+    local_exp = None
+    for meta in local.glob("*/meta.yaml"):
+        if re.search(rf"^name: {re.escape(EXPERIMENT)}$", meta.read_text(), re.M):
+            local_exp = meta.parent.name
+    runs: dict[str, Path] = {}
+    for exp_meta in src_mlruns.glob("*/meta.yaml"):
+        if not re.search(rf"^name: {re.escape(EXPERIMENT)}$", exp_meta.read_text(), re.M):
+            continue
+        remote_exp = exp_meta.parent.name
+        target_exp = local_exp or remote_exp
+        if local_exp is None:
+            shutil.copytree(exp_meta.parent, local / remote_exp, dirs_exist_ok=True)
+        for run in exp_meta.parent.iterdir():
+            if not (run / "meta.yaml").exists():
+                continue
+            dest = local / target_exp / run.name
+            if not dest.exists():
+                shutil.copytree(run, dest)
+                meta = dest / "meta.yaml"
+                meta.write_text(meta.read_text().replace(remote_exp, target_exp))
+                (dest / "tags").mkdir(exist_ok=True)
+                (dest / "tags" / "training_host").write_text("colab")
+            runs[(dest / "params" / "seed").read_text().strip()] = dest
+    return runs
+
+
+def metric_series(run: Path, name: str) -> list[float]:
+    path = run / "metrics" / name
+    return [float(line.split()[1]) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+def report(out_dir: Path, runs: dict[str, Path], seeds: list[int]) -> None:
+    progress = (out_dir / "progress.txt").read_text() if (out_dir / "progress.txt").exists() else ""
+    wall = dict(re.findall(r"END seed=(\d+) rc=\d+ wall_s=(\d+)", progress))
+    print()
+    print(f"{'seed':>7} {'run_id':32} {'epochs':>6} {'best':>9} {'epoch_s':>7} {'wall_s':>6}  gate (pipeline/grid/fp_blank/missed givens)")
+    for seed in map(str, seeds):
+        run = runs.get(seed)
+        gate_path = out_dir / f"seed{seed}_gate.json"
+        gate = "no result"
+        if gate_path.exists():
+            g = json.loads(gate_path.read_text())["cnn"]
+            ok = g["pipeline_exact"] == g["images"]
+            gate = (f"{'PASS' if ok else 'FAIL'} {g['pipeline_exact']}/{g['images']} grid {g['grid_exact']}"
+                    f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
+        if run is None:
+            print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {gate}")
+            continue
+        score = metric_series(run, "score")
+        epoch_s = metric_series(run, "epoch_duration_sec")
+        median = sorted(epoch_s)[len(epoch_s) // 2] if epoch_s else 0.0
+        print(f"{seed:>7} {run.name:32} {len(score):>6} {max(score, default=0):>9.6f} {median:>7.1f}"
+              f" {wall.get(seed, ''):>6}  {gate}")
+    print()
+    print("Release a run that passed (pick without looking at the test set):")
+    print("  uv run --extra ml python scripts/release_model.py cnn --version <YYYYMMDD.N> --run-id <run_id>")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Train the 9x9 OCR CNN on a Colab runtime created by the Colab CLI.")
+    parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
+    parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
+    parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
+    parser.add_argument("--epochs", type=int, default=60)
+    parser.add_argument("--patience", type=int, default=20)
+    parser.add_argument("--corner-jitter-copies", type=int, default=3)
+    parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
+    parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
+    args = parser.parse_args()
+
+    if Path.cwd().resolve() != REPO_ROOT:
+        raise SystemExit(f"Run from the repo root ({REPO_ROOT}).")
+    if git("status", "--porcelain", "--untracked-files=no"):
+        raise SystemExit("Uncommitted changes: the VM trains the pushed HEAD, so commit and push first.")
+    sha = git("rev-parse", "HEAD")
+    git("fetch", "-q", "origin")
+    if not git("branch", "-r", "--contains", sha):
+        raise SystemExit(f"HEAD {sha[:7]} is not on origin; push it first (the VM clones from GitHub).")
+    creds = r2_credentials()
+    seeds = random.SystemRandom().sample(range(10**6), args.seeds)
+    tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-v{args.version}")
+    out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
+    log(f"seeds {seeds}; artifacts -> {out_dir.relative_to(REPO_ROOT)}")
+
+    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu)
+    started = time.time()
+    try:
+        rt.create()
+        setup(rt, sha, creds)
+        train(rt, seeds, args)
+        export_and_gate(rt, seeds)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        archive = out_dir / "colab_out.tgz"
+        rt.download("/content/colab_out.tgz", archive)
+    finally:
+        if args.keep:
+            log(f"--keep: runtime {rt.name} is still running; stop it with: colab stop -s {rt.name}")
+        else:
+            rt.stop()
+        log(f"runtime time {(time.time() - started) / 60:.1f} min")
+
+    with tarfile.open(archive) as tar:
+        tar.extractall(out_dir, filter="data")
+    for item in (out_dir / "out").iterdir():
+        item.replace(out_dir / item.name)
+    (out_dir / "out").rmdir()
+    runs = import_runs(out_dir / "mlruns")
+    report(out_dir, runs, seeds)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
