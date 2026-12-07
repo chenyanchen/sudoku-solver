@@ -20,6 +20,7 @@ CORNER_CNN_MODEL=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling 
 cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX recognizer bundle
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run python scripts/sync_data.py status --split train      # R2 data lake sync (train/testset/uploads/assets)
+uv run python scripts/colab_train.py --version <x.y.z>       # OCR: Colab CLI runtime, 3 random seeds, gate, download, always stops
 deploy/deploy.sh <host>                        # legacy VPS deploy (ships committed HEAD via git archive)
 ```
 
@@ -48,7 +49,7 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 - **Labels & corners (`data/labels/`)**: Every entry in `sudoku_labels.json` must have ≥1 solution. Train only on human-reviewed corners (`sudoku_corners.csv`), never predicted corners. Synthetic datasets (`data/synth_*`) are training-only.
 - **Release gate**: `scripts/release_model.py` requires exact post-decode reads on every labeled image (`eval_cnn_ocr.py --strict`). Also verify raw (pre-decode) errors do not regress, `pytest` passes, and for Corner CNN changes run `eval_cnn_ocr.py --strict` with `CORNER_CNN_MODEL_PATH=<candidate>`.
 - **Experiment hygiene**: Compare runs on one device (MPS vs CPU vs CUDA differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
-- **R2 data lake & Colab training**: Bucket `sudoku-solver-data` uses 4 isolated prefixes (`uploads/`, `datasets/train/`, `datasets/testset/`, `assets/`), synced via `scripts/sync_data.py` (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Colab GPU workflow lives in `notebooks/train_colab.ipynb`.
+- **R2 data lake & Colab training**: Bucket `sudoku-solver-data` uses 4 isolated prefixes (`uploads/`, `datasets/train/`, `datasets/testset/`, `assets/`), synced via `scripts/sync_data.py` (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Colab GPU training: `scripts/colab_train.py` drives a runtime the Colab CLI creates (never borrow a browser notebook's), reads R2 credentials from the env or keychain service `sudoku-solver-r2`, and imports the runs into local `mlruns/` for `release_model.py`; `notebooks/train_colab.ipynb` is the interactive fallback.
 - **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar.
 
 ## Key Environment Variables
