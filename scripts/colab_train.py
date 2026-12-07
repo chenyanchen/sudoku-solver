@@ -150,8 +150,10 @@ class Runtime:
         body = out[: match.start()] if match else out
         if not match or match.group(1) != "0":
             raise RuntimeError(f"remote command failed (rc={match.group(1) if match else '?'}):\n{body[-4000:]}")
+        # Drop the CLI's own chatter (update banners) so only the remote output shows.
+        body = "\n".join(l for l in body.splitlines() if not l.startswith("[colab] "))
         if not quiet and body.strip():
-            print(body.rstrip(), flush=True)
+            print(body.strip(), flush=True)
         return body
 
     def upload(self, local: Path, remote: str) -> None:
