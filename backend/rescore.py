@@ -3,8 +3,8 @@
     python -m backend.rescore --version <release>
 
 Needs SUDOKU_DATA_DIR and CNN_MODEL_PATH, as the web app does. Images this
-release already read are skipped, so an interrupted run resumes. deploy.sh
-runs it after each deploy at the lowest CPU priority, beside the live app.
+release already read are skipped, so an interrupted run resumes. Nothing runs
+it automatically since the VPS that ran it after each deploy was retired.
 """
 
 from __future__ import annotations

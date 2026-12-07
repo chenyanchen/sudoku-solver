@@ -21,7 +21,6 @@ cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run python scripts/sync_data.py status --split train      # R2 data lake sync (train/testset/uploads/assets)
 uv run python scripts/colab_train.py --version <x.y.z>       # OCR: Colab CLI runtime, 3 random seeds, gate, download, always stops
-deploy/deploy.sh <host>                        # legacy VPS deploy (ships committed HEAD via git archive)
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
