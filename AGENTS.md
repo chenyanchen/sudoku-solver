@@ -21,7 +21,6 @@ cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run python scripts/sync_data.py status --split train      # R2 data lake sync (train/testset/uploads/assets)
 uv run python scripts/colab_train.py --version <x.y.z>       # OCR: Colab CLI runtime, 3 random seeds, gate, download, always stops
-deploy/deploy.sh <host>                        # legacy VPS deploy (ships committed HEAD via git archive)
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
@@ -38,7 +37,7 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 - **Solver (`backend/solver/backtracking.py`)**: 9×9 and 16×16 with a 100K-node budget (budget exhaustion counts as non-unique). Ambiguous puzzles still return a solution plus `undetermined` cells.
 - **Web & deployment**:
   - **Browser recognition (`recognizer/`)**: TypeScript/WASM/ONNX port of `read_image` + `solver.ts` bundled into `static/recognizer/`. `frontend/app.js` runs recognition & solving in a module Web Worker and uploads readings/corrections to the Cloudflare Worker (`worker/`).
-  - **Cloudflare Worker (`worker/`)**: Stores readings/corrections/rescores in D1 (`sudoku-solver-db`, schema matches `backend/records.py`) and deduplicated uploads in R2 (`sudoku-solver-data` under `uploads/`).
+  - **Cloudflare Worker (`worker/`)**: Stores readings/corrections/rescores in D1 (`sudoku-solver-db`, schema matches `backend/records.py`) and deduplicated uploads in R2 (`sudoku-solver-data` under `uploads/`). After each Pages deploy, `.github/workflows/pages.yml` rescores every upload with the deployed release (`backend/rescore.py`, posting to the Worker's admin endpoint) for the public solve rate.
   - `backend/i18n.py` renders `/` and `/zh/` locally and for GitHub Pages (`scripts/build_static_site.py`, triggered by `.github/workflows/pages.yml` on `frontend/`, `recognizer/`, `models/releases/`, `backend/i18n.py`, or the build script).
   - Do not add IP access logging (privacy policy). Keep ORT's CPU arena disabled and `backend/heap.py` intact when running the Python server.
 - **Legacy code**: `camera_monitor/` and `backend/cv/yolo_detector.py` (plus YOLO scripts) are legacy—YOLO weights were removed; do not extend or imitate them.

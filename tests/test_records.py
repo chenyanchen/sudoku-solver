@@ -111,18 +111,25 @@ def test_a_newer_rescore_replaces_the_latest_reading(tmp_path):
     records.add_rescore(sha[b"b"], "r2", "opencv", "unsolvable", GRID, 1.0, "v2")  # a regression shows
     records.add_rescore(sha[b"c"], "r2", "opencv", "unique", GRID, 1.0, "v2")      # read again, unaided
     assert records.stats() == {"solved": 2, "total": 3, "percentage": 66.7}
-    assert records.rescored("r2") == set(sha.values()) and records.rescored("r3") == set()
     _add(records, b"b", "unique")  # an upload after the rescore is the latest outcome again
     assert records.stats()["solved"] == 3
 
 
-def test_rescore_reads_every_kept_image_once_per_version(tmp_path, monkeypatch, capsys):
+def test_rescore_posts_each_upload_to_the_worker(tmp_path, monkeypatch, capsys):
     from backend import rescore
-    _add(Records(tmp_path), (ROOT / "data/raw/images/IMG_8695.jpg").read_bytes(), "unsolvable")
-    monkeypatch.setenv("SUDOKU_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr("sys.argv", ["rescore", "--version", "r2"])
+    image = (ROOT / "data/raw/images/IMG_8695.jpg").read_bytes()
+    (tmp_path / f"{__import__('hashlib').sha256(image).hexdigest()}.jpg").write_bytes(image)
+    calls = []
+
+    def call(url, token, body=None):
+        calls.append((url, token, body))
+        return {"stored": len(body["items"])} if body else {"solved": 1, "total": 1, "percentage": 100.0}
+
+    monkeypatch.setattr(rescore, "_call", call)
+    monkeypatch.setenv("RESCORE_TOKEN", "t")
+    monkeypatch.setattr("sys.argv", ["rescore", "--version", "r2", "--images", str(tmp_path), "--api", "http://w"])
     rescore.main()
     assert "rescored 1 images with r2" in capsys.readouterr().out
-    assert Records(tmp_path).stats() == {"solved": 1, "total": 1, "percentage": 100.0}
-    rescore.main()  # resumed or rerun: nothing left to read
-    assert "rescored 0 images" in capsys.readouterr().out
+    (url, token, body), _ = calls
+    assert (url, token, body["version"]) == ("http://w/api/v1/admin/rescores", "t", "r2")
+    assert body["items"][0]["status"] == "unique"
