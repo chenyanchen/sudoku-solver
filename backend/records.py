@@ -1,9 +1,9 @@
 """Record of public recognitions: the site's solve rate and new training data.
 
 Each upload is a reading. Stats count distinct images (by content hash) by
-their latest outcome: the latest reading, or a rescore if newer. After each
-deploy every kept image is read again (`backend.rescore`), so the rate is
-what the deployed version solves, not what earlier versions did. A reading
+their latest outcome: the latest reading, or a rescore if newer. A rescore
+reads every upload again with the deployed release (`backend.rescore`), so the
+rate is what that version solves, not what earlier versions did. A reading
 counts as solved when its givens have a solution (the site shows one) and
 the uploader did not correct them; a rescore when its givens have one.
 
@@ -155,17 +155,6 @@ class Records:
                  latency_ms, ocr_model),
             )
             self._db.commit()
-
-    def uploaded(self) -> set[str]:
-        """Every image with a reading."""
-        with self._lock:
-            return {row[0] for row in self._db.execute("SELECT DISTINCT image_sha256 FROM readings")}
-
-    def rescored(self, version: str) -> set[str]:
-        """Images already read by `version`."""
-        with self._lock:
-            rows = self._db.execute("SELECT DISTINCT image_sha256 FROM rescores WHERE version = ?", (version,))
-            return {row[0] for row in rows}
 
     def stats(self) -> dict[str, float | int]:
         """Images whose latest outcome solved: the latest reading, uncorrected,

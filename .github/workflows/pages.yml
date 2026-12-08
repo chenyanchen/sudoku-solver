@@ -1,5 +1,6 @@
 # The public site on GitHub Pages (custom domain sudokusolver.siliconseries.com,
-# proxied by Cloudflare): the server's pages, calling the server's API.
+# proxied by Cloudflare): the server's pages, calling the Worker API; then a
+# rescore of every upload with the release just deployed.
 name: Pages
 
 on:
@@ -47,3 +48,24 @@ jobs:
           path: _site
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # The public solve rate: every upload read again by the release just deployed
+  # (backend.rescore), stored by the Worker as rescores.
+  rescore:
+    needs: deploy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run python scripts/sync_data.py pull --split uploads
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: sudoku-solver-data
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      - run: uv run python -m backend.rescore --version "${GITHUB_SHA::7}"
+        env:
+          CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
+          RESCORE_TOKEN: ${{ secrets.RESCORE_TOKEN }}
