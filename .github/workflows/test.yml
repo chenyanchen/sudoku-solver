@@ -30,4 +30,5 @@ jobs:
         run: npm ci && npm run check && npm test
       - working-directory: worker
         run: npm ci && npm test
-      - run: uv run python scripts/compare_recognizer.py
+      # Only the labeled images in git; the release gate compares all of them.
+      - run: uv run python scripts/compare_recognizer.py --skip-missing
