@@ -21,16 +21,13 @@ from ..cv.detector import warp_grid
 from ..cv.grid_detector import has_regular_grid_lines, snap_to_lattice
 from ..cv.opencv_detector import OpenCVGridDetector
 from ..models.schemas import (
-    FeedbackRequest,
     HealthResponse,
     RecognizeResponse,
     SolveRequest,
     SolveResponse,
-    StatsResponse,
 )
 from ..ocr.cnn_digit_reader import CnnDigitReader
-from ..ocr.pipeline import AMBIGUOUS, UNIQUE, UNSOLVABLE, Recognition, recognize
-from ..records import MIN_PUZZLE_GIVENS, Records
+from ..ocr.pipeline import AMBIGUOUS, MIN_PUZZLE_GIVENS, UNIQUE, UNSOLVABLE, Recognition, recognize
 from ..solver.backtracking import SudokuSolver, is_valid_grid
 
 router = APIRouter()
@@ -44,7 +41,6 @@ _LOGGER = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 # Recognition is CPU bound (~50-500 ms); more concurrent requests than cores only queue up.
 _RECOGNIZE_SLOTS = threading.BoundedSemaphore(int(os.getenv("SUDOKU_RECOGNIZE_SLOTS", "2")))
-_RECORDS: Records | None = None
 
 
 class _RateLimit:
@@ -71,14 +67,6 @@ class _RateLimit:
 
 
 _RECOGNIZE_LIMIT = _RateLimit(int(os.getenv("SUDOKU_RECOGNIZE_PER_MINUTE", "20")))
-
-
-def _get_records() -> Records | None:
-    """Records are kept only when SUDOKU_DATA_DIR is set (the deployed site)."""
-    global _RECORDS
-    if _RECORDS is None and os.getenv("SUDOKU_DATA_DIR"):
-        _RECORDS = Records(Path(os.environ["SUDOKU_DATA_DIR"]))
-    return _RECORDS
 
 
 def image_to_base64(image: np.ndarray) -> str:
@@ -417,21 +405,10 @@ def recognize_sudoku(
         _RECOGNIZE_SLOTS.release()
 
     result = reading.recognition if reading else None
-    records = _get_records()
-    token = records.add(
-        contents, shape,
-        detector=reading.detector_name if reading else None,
-        status=result.status if result else None,
-        grid=result.grid if result else None,
-        latency_ms=latency_ms,
-        ocr_model=result.metadata["model_version"] if result else None,
-    ) if records else None
-
     if reading is None:
         return RecognizeResponse(
             success=False,
             message="Could not detect a Sudoku grid in the image.",
-            token=token,
         )
     message = f"Recognized {result.givens} givens"
     if result.status == UNSOLVABLE:
@@ -448,26 +425,4 @@ def recognize_sudoku(
         ocr_latency_ms=sum(result.timing.values()),
         unique=result.status == UNIQUE,
         status=result.status,
-        token=token,
     )
-
-
-@router.post("/api/v1/sudoku:feedback", tags=["Sudoku"])
-def sudoku_feedback(request: FeedbackRequest):
-    """Record the uploader's corrected givens for a reading (training data)."""
-    grid = request.grid.cells
-    if not is_valid_grid(grid):
-        raise HTTPException(422, "Invalid Sudoku grid")
-    records = _get_records()
-    if records is None:
-        return {"stored": False}
-    if not records.correct(request.token, grid):
-        raise HTTPException(404, "Unknown reading")
-    return {"stored": True}
-
-
-@router.get("/api/v1/stats", response_model=StatsResponse, tags=["Sudoku"])
-def solve_stats():
-    """Solved / total over distinct uploaded images, by their latest reading."""
-    records = _get_records()
-    return StatsResponse(**records.stats()) if records else StatsResponse(solved=0, total=0, percentage=0.0)

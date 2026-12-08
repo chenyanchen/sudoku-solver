@@ -1,4 +1,4 @@
--- D1 SQLite schema matching backend/records.py (1:1 migration from records.sqlite3).
+-- D1 schema of the site's records (migrated 1:1 from the old server's records.sqlite3).
 -- Privacy invariant: no IP addresses and no original file names are stored.
 
 CREATE TABLE IF NOT EXISTS readings (

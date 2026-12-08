@@ -80,6 +80,9 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
         if "--checkpoint" in command:
             artifact.write_bytes(b"new")
             artifact.with_suffix(".meta.json").write_text(json.dumps({"class_values": list(range(10)), "input_size": 48}))
+        elif command[1].endswith("compare_recognizer.py"):  # the browser's reading, after the gate
+            assert kwargs["env"]["CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
+            compared.append(command)
         else:
             assert "--strict" in command and "--image-pattern" not in command  # every label
             assert kwargs["env"]["CNN_MODEL_PATH"] == str(artifact)
@@ -92,6 +95,7 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
             }}))
         return SimpleNamespace(returncode=0)
 
+    compared = []
     monkeypatch.setattr(release_model.subprocess, "run", execute)
     if not gate_passes:
         with pytest.raises(subprocess.CalledProcessError):
@@ -99,7 +103,7 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
         assert canonical.resolve() == old
     else:
         release_model.release_cnn("run", "20260922.1", {"git_commit": "d00d", "git_dirty": "false"})
-        assert canonical.resolve() == artifact
+        assert canonical.resolve() == artifact and len(compared) == 1
         metadata = json.loads(artifact.with_suffix(".meta.json").read_text())
         assert metadata["class_values"] == list(range(10))
         assert metadata["model_version"] == "20260922.1"

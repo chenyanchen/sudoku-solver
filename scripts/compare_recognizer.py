@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -31,8 +32,12 @@ class Recognizer:
     """The TypeScript recognizer, run in Node on decoded images."""
 
     def __init__(self) -> None:
+        # The same models as the Python side, which reads them from the environment.
+        models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
+            ("digit", "CNN_MODEL_PATH"), ("digit16", "CNN16_MODEL_PATH"), ("corner", "CORNER_CNN_MODEL_PATH"),
+        ) if os.getenv(env)]
         self._process = subprocess.Popen(
-            ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts")],
+            ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         )
 

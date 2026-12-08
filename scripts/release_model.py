@@ -150,6 +150,10 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
             "--output-json", str(gate_json),
         ], cwd=REPO_ROOT, check=True, env=gate_env)
         gate = json.loads(gate_json.read_text())["cnn"]
+        # The site reads in the browser (recognizer/): it must read every gate image as Python does.
+        subprocess.run([
+            sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py"), "--labels", str(gate_labels),
+        ], cwd=REPO_ROOT, check=True, env=gate_env)
 
         split_path = Path(client.download_artifacts(run_id, "split.json", tmpdir))
         val_images = json.loads(split_path.read_text())["val"]

@@ -44,6 +44,13 @@ function makeTestEnv(extra: Partial<Env> = {}): { env: Env; bucket: Map<string, 
     async put(key: string, value: ArrayBuffer | Uint8Array) {
       store.set(key, value instanceof Uint8Array ? new Uint8Array(value) : new Uint8Array(value));
     },
+    async get(key: string) {
+      const data = store.get(key);
+      return data ? { body: new Response(data.slice()).body! } : null;
+    },
+    async list({ prefix }: { prefix: string }) {
+      return { objects: [...store.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false };
+    },
   };
 
   return {
@@ -76,7 +83,7 @@ function gridWithGivens(count: number): number[][] {
   );
 }
 
-test('readings deduplicate images in R2 and stats match backend/records.py', async () => {
+test('readings deduplicate images in R2 and stats count each image by its latest outcome', async () => {
   const { env, bucket } = makeTestEnv();
 
   // 1. Image A: unsolvable then unique -> counts as solved, stored once in R2.
@@ -152,6 +159,15 @@ test('admin rescores require bearer token and override older readings in stats',
   assert.equal(ok.status, 200);
   const stats = (await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as { solved: number; total: number };
   assert.deepEqual({ solved: stats.solved, total: stats.total }, { solved: 1, total: 1 });
+
+  // The rescore reads the uploads through the same token.
+  const admin = { headers: { Authorization: 'Bearer secret-token' } };
+  assert.equal((await worker.fetch(new Request('https://api.test/api/v1/admin/uploads'), env)).status, 401);
+  const { keys } = (await (await worker.fetch(new Request('https://api.test/api/v1/admin/uploads', admin), env)).json()) as { keys: string[] };
+  assert.deepEqual(keys, [`uploads/${sha}.jpg`]);
+  const image = await worker.fetch(new Request(`https://api.test/api/v1/admin/${keys[0]}`, admin), env);
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), JPG);
+  assert.equal((await worker.fetch(new Request('https://api.test/api/v1/admin/uploads/../x', admin), env)).status, 404);
 });
 
 test('sudoku:solve endpoint validates, solves, and reports invalid/no_solution', async () => {

@@ -12,8 +12,7 @@ from xml.sax.saxutils import escape
 
 import pytest
 
-from backend.records import Records
-from scripts import export_d1_sql, sync_data, synth_16x16_grids, synth_corner_data
+from scripts import sync_data, synth_16x16_grids, synth_corner_data
 
 
 class _MockS3Handler(http.server.BaseHTTPRequestHandler):
@@ -191,23 +190,6 @@ def test_r2_sync_refuses_train_testset_overlap(tmp_path):
     (repo / "data/testset/labels.json").write_text(json.dumps({"images/a.jpg": [[0] * 9] * 9}))
     with pytest.raises(RuntimeError, match="overlap"):
         sync_data.resolve_split("train", repo_root=repo)
-
-
-def test_export_d1_sql_produces_d1_safe_idempotent_inserts(tmp_path):
-    records = Records(tmp_path)
-    grid = [[0] * 9 for _ in range(9)]
-    token = records.add(b"\xff\xd8\xffimg", (100, 200), "opencv", "unique", grid, 12.5, "20261123.1")
-    fixed = [row[:] for row in grid]
-    fixed[0][0] = 7
-    records.correct(token, fixed)
-    sha = hashlib.sha256(b"\xff\xd8\xffimg").hexdigest()
-    records.add_rescore(sha, "v2", "opencv", "unique", grid, 10.0, "20261123.1")
-
-    sql = export_d1_sql.export_sql(tmp_path / "records.sqlite3")
-    assert "BEGIN" not in sql and "COMMIT" not in sql
-    assert sql.count("INSERT OR IGNORE INTO readings") == 1
-    assert sql.count("INSERT OR IGNORE INTO corrections") == 1
-    assert sql.count("INSERT OR IGNORE INTO rescores") == 1
 
 
 def test_colab_font_discovery_finds_nested_linux_fonts(tmp_path):
