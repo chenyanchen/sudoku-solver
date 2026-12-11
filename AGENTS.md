@@ -49,7 +49,7 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 - **Release gate**: `scripts/release_model.py` requires exact post-decode reads on every labeled image (`eval_cnn_ocr.py --strict`), and the browser recognizer to read each one as Python does (`scripts/compare_recognizer.py`, which `.github/workflows/test.yml` also runs on every change). Also verify raw (pre-decode) errors do not regress, `pytest` passes, and for Corner CNN changes run `eval_cnn_ocr.py --strict` and `compare_recognizer.py` with `CORNER_CNN_MODEL_PATH=<candidate>`.
 - **Experiment hygiene**: Compare runs on one device (MPS vs CPU vs CUDA differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
 - **R2 data lake & Colab training**: Bucket `sudoku-solver-data` uses 4 isolated prefixes (`uploads/`, `datasets/train/`, `datasets/testset/`, `assets/`), synced via `scripts/sync_data.py` (`R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`). Colab GPU training: `scripts/colab_train.py` drives a runtime the Colab CLI creates (never borrow a browser notebook's), reads R2 credentials from the env or keychain service `sudoku-solver-r2`, and imports the runs into local `mlruns/` for `release_model.py`; `notebooks/train_colab.ipynb` is the interactive fallback.
-- **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar.
+- **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar. Only the current release of each model stays in the tree (`release_model.py` deletes the one it replaces); older ones live in git history.
 
 ## Key Environment Variables
 

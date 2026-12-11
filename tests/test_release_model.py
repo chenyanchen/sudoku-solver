@@ -104,6 +104,7 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
     else:
         release_model.release_cnn("run", "20260922.1", {"git_commit": "d00d", "git_dirty": "false"})
         assert canonical.resolve() == artifact and len(compared) == 1
+        assert not old.exists()  # only the current release stays in the tree
         metadata = json.loads(artifact.with_suffix(".meta.json").read_text())
         assert metadata["class_values"] == list(range(10))
         assert metadata["model_version"] == "20260922.1"

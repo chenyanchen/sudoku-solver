@@ -56,6 +56,16 @@ def _validate_release_version(value: str) -> str:
     return value
 
 
+def _replace_release(canonical: Path, artifact: Path) -> None:
+    """Point the canonical symlink at artifact and delete the release it replaces (git history keeps it)."""
+    old = canonical.resolve() if canonical.is_symlink() else None
+    canonical.unlink(missing_ok=True)
+    canonical.symlink_to(artifact.name)
+    if old and old != artifact.resolve():
+        for path in (old, old.with_name(old.name + ".data"), old.with_suffix(".meta.json")):
+            path.unlink(missing_ok=True)
+
+
 def _write_release_metadata(
     *,
     artifact_path: Path,
@@ -177,9 +187,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
                 },
             },
         )
-        canonical = RELEASES_DIR / f"{prefix}.onnx"
-        canonical.unlink(missing_ok=True)
-        canonical.symlink_to(output_path.name)
+        _replace_release(RELEASES_DIR / f"{prefix}.onnx", output_path)
 
     print(f"  Output:  {output_path}")
     return 0
@@ -217,9 +225,7 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        canonical = RELEASES_DIR / "sudoku_corner_cnn.onnx"
-        canonical.unlink(missing_ok=True)
-        canonical.symlink_to(output_path.name)
+        _replace_release(RELEASES_DIR / "sudoku_corner_cnn.onnx", output_path)
 
         _write_release_metadata(
             artifact_path=output_path,
