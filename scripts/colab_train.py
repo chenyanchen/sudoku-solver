@@ -1,9 +1,11 @@
 """Train the 9x9 OCR CNN on a Colab GPU runtime created by the Colab CLI, then release it.
 
 One command: create a runtime, clone the pushed HEAD, pull training images from
-R2, train N random seeds, export + run the strict release gate on each, download
-everything to data/assets/runs/<tag>/, import the runs into the local mlruns/,
-and stop the runtime (always, even on failure or Ctrl-C, unless --keep).
+R2, train N random seeds, export each, download everything to
+data/assets/runs/<tag>/ and stop the runtime (always, even on failure or
+Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
+each seed and import the runs into the local mlruns/. The gate stays off the
+VM: a gate that hung there once took three trained models down with it.
 
 The runtime is the CLI's own (`colab new`), never a browser notebook's.
 
@@ -191,16 +193,24 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         "mkdir -p /content/logs",
         "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 30 > /content/logs/gpu.csv 2>&1 &",
         "GPUMON=$!",
-        f"for SEED in {' '.join(map(str, seeds))}; do",
+        # Seeds starting at once would each create the experiment.
+        f"python -c 'from scripts._tracking import use_repo_mlruns; use_repo_mlruns(\"{EXPERIMENT}\")'",
+        "disown",  # so that `wait` waits for the seeds only
+        "run_seed() {",
+        "  local SEED=$1 T0=$(date +%s)",
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
-        "  T0=$(date +%s)",
         "  PYTHONUNBUFFERED=1 python scripts/train_cnn_ocr.py"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
         f" --corner-jitter-copies {args.corner_jitter_copies} --seed $SEED"
         " > /content/logs/train_$SEED.log 2>&1",
-        "  RC=$?",
+        "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
+        "}",
+        f"for SEED in {' '.join(map(str, seeds))}; do",
+        f"  while [ $(jobs -rp | wc -l) -ge {args.parallel} ]; do wait -n; done",
+        "  run_seed $SEED &",
         "done",
+        "wait",
         "kill $GPUMON",
         "echo ALLDONE >> /content/logs/progress.txt",
     ])
@@ -218,8 +228,8 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         try:
             status = rt.sh(
                 "cat /content/logs/progress.txt;"
-                " f=$(ls -t /content/logs/train_*.log 2>/dev/null | head -1);"
-                ' [ -n "$f" ] && grep -E "^epoch=" "$f" | tail -1 | cut -c1-80; true',
+                " for f in /content/logs/train_*.log; do"
+                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-80; done; true',
                 quiet=True,
                 timeout=180,
             )
@@ -236,27 +246,42 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
                 seen.add(line)
                 log(line)
         epoch = [l for l in status.splitlines() if l.startswith("epoch=")]
-        if epoch:
-            print(f"    {epoch[-1]}", flush=True)
+        for line in epoch:
+            print(f"    {line}", flush=True)
         if "ALLDONE" in status:
             break
 
 
-def export_and_gate(rt: Runtime, seeds: list[int]) -> None:
-    log("exporting ONNX and running the strict release gate on each seed")
+def export(rt: Runtime, seeds: list[int]) -> None:
+    log("exporting ONNX")
     rt.sh(
         f"mkdir -p {REMOTE_OUT}; for SEED in {' '.join(map(str, seeds))}; do"
         " RUN=$(grep -lx \"$SEED\" mlruns/*/*/params/seed | head -1 | cut -d/ -f1-3);"
         ' [ -z "$RUN" ] && { echo "seed $SEED: no run"; continue; };'
         " CK=$(ls $RUN/artifacts/*.pt | head -1);"
-        f" M={REMOTE_OUT}/seed$SEED.onnx;"
-        ' python scripts/export_cnn_onnx.py --checkpoint "$CK" --output $M > /dev/null 2>&1 || { echo "seed $SEED: export failed"; continue; };'
-        f" CNN_MODEL_PATH=$M python scripts/eval_cnn_ocr.py --cnn-model $M --strict"
-        f" --output-json {REMOTE_OUT}/seed${{SEED}}_gate.json > {REMOTE_OUT}/seed${{SEED}}_gate.log 2>&1;"
-        ' echo "seed $SEED: gate rc=$?";'
+        f' python scripts/export_cnn_onnx.py --checkpoint "$CK" --output {REMOTE_OUT}/seed$SEED.onnx > /dev/null 2>&1'
+        ' || echo "seed $SEED: export failed";'
         f" done; cp /content/logs/* {REMOTE_OUT}/;"
         f" tar -czf /content/colab_out.tgz -C /content out -C {REMOTE_REPO} mlruns"
     )
+
+
+def gate(out_dir: Path, seeds: list[int]) -> None:
+    """The strict release gate on every exported seed, all at once."""
+    log("running the strict release gate on each seed")
+    running = {}
+    for seed in seeds:
+        model = out_dir / f"seed{seed}.onnx"
+        if model.exists():
+            with (out_dir / f"seed{seed}_gate.log").open("w") as f:
+                running[seed] = subprocess.Popen(
+                    [sys.executable, "scripts/eval_cnn_ocr.py", "--cnn-model", str(model), "--strict",
+                     "--output-json", str(out_dir / f"seed{seed}_gate.json")],
+                    cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(model)},
+                    stdout=f, stderr=subprocess.STDOUT,
+                )
+    for seed, process in running.items():
+        log(f"seed {seed}: gate rc={process.wait()}")
 
 
 def import_runs(src_mlruns: Path) -> dict[str, Path]:
@@ -301,20 +326,20 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int]) -> None:
     for seed in map(str, seeds):
         run = runs.get(seed)
         gate_path = out_dir / f"seed{seed}_gate.json"
-        gate = "no result"
+        result = "no result"
         if gate_path.exists():
             g = json.loads(gate_path.read_text())["cnn"]
             ok = g["pipeline_exact"] == g["images"]
-            gate = (f"{'PASS' if ok else 'FAIL'} {g['pipeline_exact']}/{g['images']} grid {g['grid_exact']}"
-                    f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
+            result = (f"{'PASS' if ok else 'FAIL'} {g['pipeline_exact']}/{g['images']} grid {g['grid_exact']}"
+                      f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
         if run is None:
-            print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {gate}")
+            print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {result}")
             continue
         score = metric_series(run, "score")
         epoch_s = metric_series(run, "epoch_duration_sec")
         median = sorted(epoch_s)[len(epoch_s) // 2] if epoch_s else 0.0
         print(f"{seed:>7} {run.name:32} {len(score):>6} {max(score, default=0):>9.6f} {median:>7.1f}"
-              f" {wall.get(seed, ''):>6}  {gate}")
+              f" {wall.get(seed, ''):>6}  {result}")
     print()
     print("Release a run that passed (pick without looking at the test set):")
     print("  uv run --extra ml python scripts/release_model.py cnn --version <YYYYMMDD.N> --run-id <run_id>")
@@ -325,6 +350,8 @@ def main() -> int:
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
+    parser.add_argument("--parallel", type=int, default=2,
+                        help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--patience", type=int, default=20)
     parser.add_argument("--corner-jitter-copies", type=int, default=3)
@@ -352,7 +379,7 @@ def main() -> int:
         rt.create()
         setup(rt, sha, creds)
         train(rt, seeds, args)
-        export_and_gate(rt, seeds)
+        export(rt, seeds)
         out_dir.mkdir(parents=True, exist_ok=True)
         archive = out_dir / "colab_out.tgz"
         rt.download("/content/colab_out.tgz", archive)
@@ -369,6 +396,7 @@ def main() -> int:
         item.replace(out_dir / item.name)
     (out_dir / "out").rmdir()
     runs = import_runs(out_dir / "mlruns")
+    gate(out_dir, seeds)
     report(out_dir, runs, seeds)
     return 0
 
