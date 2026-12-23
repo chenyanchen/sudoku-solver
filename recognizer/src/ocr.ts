@@ -32,11 +32,20 @@ async function readGrid(model: Model, warped: Mat, size: number): Promise<{ grid
   return readCells(model, cells, size, zoomed ? ZOOMED_DIGIT_THRESHOLD : DIGIT_THRESHOLD);
 }
 
-/** A warped grid binarized against local lighting, dark on white. */
+/** A warped grid binarized against local lighting, dark on white. A dark grid is
+ * inverted only if that leaves less ink: a dim photo of a light page is dark
+ * too, but inverted, its empty cells turn into ink. */
 function binarized(s: Scope, warped: Mat): Mat {
+  const gray = toGray(s, warped);
+  const binary = thresholded(s, gray);
+  if (mean(gray.data) > 128) return binary;
+  const inverse = thresholded(s, inverted(s, gray));
+  // Both are 0 or 255, so the brighter one has less ink.
+  return mean(inverse.data) > mean(binary.data) ? inverse : binary;
+}
+
+function thresholded(s: Scope, gray: Mat): Mat {
   const cv = opencv();
-  let gray = toGray(s, warped);
-  if (mean(gray.data) <= 128) gray = inverted(s, gray);
   const blurred = s.mat();
   cv.GaussianBlur(gray, blurred, new cv.Size(3, 3), 0);
   const binary = s.mat();

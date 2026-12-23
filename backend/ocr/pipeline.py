@@ -59,15 +59,25 @@ class Recognition:
 
 
 def prepare_grid_for_ocr(grid_img: np.ndarray) -> np.ndarray:
-    """Binarize a warped grid against local lighting; returns BGR for cell extraction."""
+    """Binarize a warped grid against local lighting; returns BGR for cell extraction.
+
+    A dark grid is inverted only if that leaves less ink: a dim photo of a
+    light page is dark too, but inverted, its empty cells turn into ink.
+    """
     gray = cv2.cvtColor(grid_img, cv2.COLOR_BGR2GRAY)
+    binary = _binarize(gray)
     if np.mean(gray) <= 128:
-        gray = cv2.bitwise_not(gray)
+        inverted = _binarize(cv2.bitwise_not(gray))
+        if cv2.countNonZero(inverted) > cv2.countNonZero(binary):
+            binary = inverted
+    return cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+
+
+def _binarize(gray: np.ndarray) -> np.ndarray:
     blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-    binary = cv2.adaptiveThreshold(
+    return cv2.adaptiveThreshold(
         blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 8,
     )
-    return cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
 
 
 def read_grid(reader: CnnDigitReader, warped: np.ndarray, size: int = 9) -> tuple[Grid, dict[str, Any]]:
