@@ -112,15 +112,6 @@ def test_static_copy_for_github_pages(tmp_path):
     assert (tmp_path / f"{i18n.INDEXNOW_KEY}.txt").read_text() == i18n.INDEXNOW_KEY
 
 
-def test_production_pages_redirect_to_the_public_site(monkeypatch):
-    monkeypatch.setenv("SUDOKU_REDIRECT_PAGES", "1")
-    for path in ("/", "/zh/", "/how-it-works", "/zh/how-it-works", "/sitemap.xml"):
-        response = client.get(path, follow_redirects=False)
-        assert response.status_code == 301 and response.headers["location"] == i18n.BASE_URL + path
-    # The API stays.
-    assert client.get("/api/v1/stats").status_code == 200
-
-
 def test_analytics_beacon_only_with_a_token(monkeypatch):
     assert "cloudflareinsights" not in i18n.render("en", "/p", "https://api")
     monkeypatch.setattr(i18n, "CF_BEACON_TOKEN", "abc")

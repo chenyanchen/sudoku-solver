@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import struct
 import subprocess
 import sys
@@ -31,8 +32,12 @@ class Recognizer:
     """The TypeScript recognizer, run in Node on decoded images."""
 
     def __init__(self) -> None:
+        # The same models as the Python side, which reads them from the environment.
+        models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
+            ("digit", "CNN_MODEL_PATH"), ("digit16", "CNN16_MODEL_PATH"), ("corner", "CORNER_CNN_MODEL_PATH"),
+        ) if os.getenv(env)]
         self._process = subprocess.Popen(
-            ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts")],
+            ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         )
 
@@ -51,8 +56,15 @@ class Recognizer:
         self._process.wait()
 
 
-def labeled_images(labels: Path) -> list[Path]:
-    return [resolve_image_path(name, labels) for name in json.loads(labels.read_text())]
+def labeled_images(labels: Path, skip_missing: bool = False) -> list[Path]:
+    paths = []
+    for name in json.loads(labels.read_text()):
+        try:
+            paths.append(resolve_image_path(name, labels))
+        except FileNotFoundError:
+            if not skip_missing:
+                raise
+    return paths
 
 
 def main() -> int:
@@ -60,9 +72,11 @@ def main() -> int:
     parser.add_argument("images", nargs="*", type=Path, help="default: every labeled image")
     parser.add_argument("--labels", type=Path, default=REPO_ROOT / "data" / "labels" / "sudoku_labels.json")
     parser.add_argument("--output-json", type=Path)
+    parser.add_argument("--skip-missing", action="store_true",
+                        help="only the labeled images on disk (CI: most live in R2, not in git)")
     args = parser.parse_args()
 
-    labeled = {path.resolve() for path in labeled_images(args.labels)}
+    labeled = {path.resolve() for path in labeled_images(args.labels, args.skip_missing)}
     paths = args.images or sorted(labeled)
     recognizer = Recognizer()
     results, same, failed = {}, 0, False
