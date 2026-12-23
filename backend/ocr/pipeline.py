@@ -29,6 +29,8 @@ _CELL = 48  # cell side after the default 1px margin
 _SMALL_DIGIT_HEIGHT = 0.45
 _TRAIN_DIGIT_HEIGHT = 0.55
 _ZOOMED_DIGIT_THRESHOLD = 0.3
+# Pencil marks are about half as tall as the digits of their grid.
+_PENCIL_MARK_HEIGHT = 0.6
 # Below this blank probability a cell read as blank holds a digit in a font
 # the CNN is unsure of; across the labeled grids every such cell was a digit.
 _INKED_BLANK_PROB = 0.05
@@ -98,7 +100,10 @@ def ocr_cells(ocr_grid: np.ndarray, size: int = 9) -> tuple[list[np.ndarray], bo
     heights = _digit_heights(ocr_grid, size)
     if len(heights) < 5:
         return extract_cells(ocr_grid, size=size), False
-    height = float(np.median(heights))
+    # Where most cells hold pencil marks, their height is not the digits': it
+    # zoomed in on the marks until they read as digits.
+    digit = np.median(sorted(heights)[-MIN_PUZZLE_GIVENS:])
+    height = float(np.median([h for h in heights if h >= _PENCIL_MARK_HEIGHT * digit]))
     if height / _CELL >= _SMALL_DIGIT_HEIGHT:
         return extract_cells(ocr_grid, size=size), False
     margin = round((CELL_PX - height / _TRAIN_DIGIT_HEIGHT) / 2)

@@ -2,7 +2,7 @@
 // clean_cell (backend/cv/cell_extractor.py) and CnnDigitReader.
 
 import { crop, inverted, morph, ones, opencv, scoped, toGray, type Mat, type Scope } from './cv.ts';
-import { decode, type CellPrediction, type Recognition } from './decode.ts';
+import { decode, MIN_PUZZLE_GIVENS, type CellPrediction, type Recognition } from './decode.ts';
 import type { Model } from './model.ts';
 import { rint } from './numeric.ts';
 import type { Grid } from './solver.ts';
@@ -14,6 +14,8 @@ const CELL = 48; // cell side after the default 1px margin; also the CNN's input
 const SMALL_DIGIT_HEIGHT = 0.45;
 const TRAIN_DIGIT_HEIGHT = 0.55;
 const ZOOMED_DIGIT_THRESHOLD = 0.3;
+// Pencil marks are about half as tall as the digits of their grid.
+const PENCIL_MARK_HEIGHT = 0.6;
 const BLANK_THRESHOLD = 0.65;
 const DIGIT_THRESHOLD = 0.55;
 const TOP_CANDIDATES = 4;
@@ -64,8 +66,10 @@ function cleanedCells(s: Scope, binary: Mat, size: number): { cells: Cell[]; zoo
   let margin = 1;
   let zoomed = false;
   if (heights.length >= 5) {
-    const mid = heights.length >> 1;
-    const height = heights.length % 2 ? heights[mid] : (heights[mid - 1] + heights[mid]) / 2;
+    // Where most cells hold pencil marks, their height is not the digits': it
+    // zoomed in on the marks until they read as digits.
+    const digit = medianOf(heights.slice(-MIN_PUZZLE_GIVENS));
+    const height = medianOf(heights.filter((h) => h >= PENCIL_MARK_HEIGHT * digit));
     if (height / CELL < SMALL_DIGIT_HEIGHT) {
       margin = rint((CELL_PX - height / TRAIN_DIGIT_HEIGHT) / 2);
       zoomed = true;
@@ -78,6 +82,11 @@ function cleanedCells(s: Scope, binary: Mat, size: number): { cells: Cell[]; zoo
     }
   }
   return { cells, zoomed };
+}
+
+function medianOf(sorted: number[]): number {
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 function cellAt(s: Scope, grid: Mat, row: number, col: number, margin: number): Mat {
