@@ -81,24 +81,6 @@ class RecognizeResponse(BaseModel):
     status: str | None = Field(
         default=None, description="unique, ambiguous (several solutions) or unsolvable"
     )
-    token: str | None = Field(
-        default=None, description="Authorizes a correction of this reading via /api/v1/sudoku:feedback"
-    )
-
-
-class FeedbackRequest(BaseModel):
-    """The uploader's corrected givens for a reading."""
-
-    token: str = Field(description="Token returned by /api/v1/sudoku:recognize")
-    grid: SudokuGrid = Field(description="Corrected givens")
-
-
-class StatsResponse(BaseModel):
-    """Public solve rate over distinct uploaded images."""
-
-    solved: int
-    total: int
-    percentage: float
 
 
 class HealthResponse(BaseModel):

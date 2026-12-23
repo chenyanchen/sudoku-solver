@@ -197,10 +197,34 @@ async function handleFeedback(request: Request, env: Env, cors: Record<string, s
   return json({ stored: true }, 200, cors);
 }
 
-async function handleAdminRescores(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
+/** A refusal unless the request carries the admin token. */
+function adminRefusal(request: Request, env: Env, cors: Record<string, string>): Response | null {
   if (!env.ADMIN_TOKEN) return json({ detail: 'Admin endpoint disabled' }, 503, cors);
   const auth = request.headers.get('Authorization') ?? '';
   if (auth !== `Bearer ${env.ADMIN_TOKEN}`) return json({ detail: 'Unauthorized' }, 401, cors);
+  return null;
+}
+
+/** Every upload's key, or one upload's bytes: the images a rescore reads. */
+async function handleAdminUploads(pathname: string, env: Env, cors: Record<string, string>): Promise<Response> {
+  if (!env.BUCKET) return json({ detail: 'No bucket' }, 503, cors);
+  const name = pathname.slice('/api/v1/admin/uploads'.length);
+  if (!name) {
+    const keys: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await env.BUCKET.list({ prefix: 'uploads/', cursor });
+      keys.push(...page.objects.map((o) => o.key));
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+    return json({ keys }, 200, cors);
+  }
+  const object = /^\/[0-9a-f]{64}\.[a-z]+$/.test(name) ? await env.BUCKET.get(`uploads${name}`) : null;
+  if (!object) return json({ detail: 'Not found' }, 404, cors);
+  return new Response(object.body, { headers: { 'Content-Type': 'application/octet-stream', ...cors } });
+}
+
+async function handleAdminRescores(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
 
   let body: { version?: unknown; items?: unknown };
   try {
@@ -258,8 +282,15 @@ export default {
     if (request.method === 'POST' && pathname === '/api/v1/sudoku:feedback') {
       return handleFeedback(request, env, cors);
     }
-    if (request.method === 'POST' && pathname === '/api/v1/admin/rescores') {
-      return handleAdminRescores(request, env, cors);
+    if (pathname.startsWith('/api/v1/admin/')) {
+      const refusal = adminRefusal(request, env, cors);
+      if (refusal) return refusal;
+      if (request.method === 'POST' && pathname === '/api/v1/admin/rescores') {
+        return handleAdminRescores(request, env, cors);
+      }
+      if (request.method === 'GET' && pathname.startsWith('/api/v1/admin/uploads')) {
+        return handleAdminUploads(pathname, env, cors);
+      }
     }
 
     return json({ detail: 'Not found' }, 404, cors);

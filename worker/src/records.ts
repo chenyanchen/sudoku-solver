@@ -1,4 +1,10 @@
-// D1 + R2 storage layer mirroring backend/records.py.
+// Record of public recognitions: the site's solve rate and new training data.
+// Each upload is a reading. Stats count distinct images (by content hash) by
+// their latest outcome: the latest reading, or a rescore if newer. A rescore
+// reads every upload again with the deployed release (backend/rescore.py), so
+// the rate is what that version solves. A reading counts as solved when its
+// givens have a solution and the uploader did not correct them; a rescore when
+// its givens have one.
 // Keeps zero personal data: no IP addresses and no original file names.
 
 import type { Grid } from '../../recognizer/src/solver.ts';
@@ -18,6 +24,8 @@ export interface D1Like {
 export interface R2Like {
   head(key: string): Promise<{ size: number } | null>;
   put(key: string, value: ArrayBuffer | Uint8Array, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
+  get(key: string): Promise<{ body: ReadableStream } | null>;
+  list(options: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
 }
 
 export interface ReadingInput {
@@ -47,7 +55,7 @@ export interface SolveStats {
   percentage: number;
 }
 
-/** Detect image extension and MIME type from magic bytes (matching backend/records.py). */
+/** Detect image extension and MIME type from magic bytes */
 export function detectImageType(data: Uint8Array): { ext: string; mime: string } {
   if (data.length >= 12 && data[0] === 0x52 && data[1] === 0x49 && data[2] === 0x46 && data[3] === 0x46
       && data[8] === 0x57 && data[9] === 0x45 && data[10] === 0x42 && data[11] === 0x50) {
@@ -172,7 +180,9 @@ function solvesExpr(alias: string): string {
     + `WHERE cell.value != 0) >= ${MIN_PUZZLE_GIVENS}))`;
 }
 
-/** Exact port of backend/records.py: Records.stats(). */
+/** Images whose latest outcome solved. An ambiguous reading counts when it has
+ * a puzzle's worth of givens: some published puzzles are ambiguous, but a
+ * partial grid, or no Sudoku at all, has solutions too. */
 export async function getStats(db: D1Like): Promise<SolveStats> {
   const row = await db
     .prepare(

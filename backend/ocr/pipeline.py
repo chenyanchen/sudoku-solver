@@ -20,6 +20,8 @@ from ..solver.backtracking import Grid, SudokuSolver, is_valid_placement
 from .cnn_digit_reader import CnnDigitReader
 
 UNIQUE, AMBIGUOUS, UNSOLVABLE = "unique", "ambiguous", "unsolvable"
+# No 9x9 puzzle with fewer givens has a unique solution.
+MIN_PUZZLE_GIVENS = 17
 
 _CELL = 48  # cell side after the default 1px margin
 # Median digit height / cell side is 0.48–0.69 across the training grids;
@@ -148,7 +150,7 @@ def decode(
     fill_blanks = count > 1
     size = len(grid)
     givens = sum(value != 0 for row in grid for value in row)
-    if fill_blanks and size == 9 and givens + max_changes < 17:  # no unique 9x9 puzzle has < 17 givens
+    if fill_blanks and size == 9 and givens + max_changes < MIN_PUZZLE_GIVENS:
         return Recognition(grid, None, AMBIGUOUS, metadata)
 
     predictions = metadata["cell_predictions"]

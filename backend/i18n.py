@@ -19,7 +19,7 @@ from pathlib import Path
 # The public site: the static pages on GitHub Pages (scripts/build_static_site.py)
 # behind Cloudflare. Canonical URLs, the sitemap and promotion all name it.
 BASE_URL = os.getenv("SUDOKU_BASE_URL", "https://sudokusolver.siliconseries.com").rstrip("/")
-# Our server: the API behind those pages. Its own page URLs redirect to BASE_URL.
+# The Cloudflare Worker (worker/): the API behind those pages.
 API_URL = os.getenv("SUDOKU_API_URL", "https://sudokusolver-api.siliconseries.com").rstrip("/")
 # Cloudflare Web Analytics for the static pages (the server's pages got the
 # beacon from Cloudflare's proxy); empty: no beacon.

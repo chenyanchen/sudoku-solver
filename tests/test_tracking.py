@@ -2,8 +2,9 @@
 
 import os
 
-import mlflow
 import pytest
+
+mlflow = pytest.importorskip("mlflow")
 
 from scripts import _tracking
 
