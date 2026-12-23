@@ -20,7 +20,7 @@ CORNER_CNN_MODEL=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling 
 cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX recognizer bundle
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run python scripts/sync_data.py status --split train      # R2 data lake sync (train/testset/uploads/assets)
-uv run python scripts/colab_train.py --version <x.y.z>       # OCR: Colab CLI runtime, 3 random seeds, gate, download, always stops
+uv run python scripts/colab_train.py --version <x.y.z>       # OCR: Colab CLI runtime, 3 random seeds, download, always stops; then gate here
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
