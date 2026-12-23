@@ -191,16 +191,24 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         "mkdir -p /content/logs",
         "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 30 > /content/logs/gpu.csv 2>&1 &",
         "GPUMON=$!",
-        f"for SEED in {' '.join(map(str, seeds))}; do",
+        # Seeds starting at once would each create the experiment.
+        f"python -c 'from scripts._tracking import use_repo_mlruns; use_repo_mlruns(\"{EXPERIMENT}\")'",
+        "disown",  # so that `wait` waits for the seeds only
+        "run_seed() {",
+        "  local SEED=$1 T0=$(date +%s)",
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
-        "  T0=$(date +%s)",
         "  PYTHONUNBUFFERED=1 python scripts/train_cnn_ocr.py"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
         f" --corner-jitter-copies {args.corner_jitter_copies} --seed $SEED"
         " > /content/logs/train_$SEED.log 2>&1",
-        "  RC=$?",
+        "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
+        "}",
+        f"for SEED in {' '.join(map(str, seeds))}; do",
+        f"  while [ $(jobs -rp | wc -l) -ge {args.parallel} ]; do wait -n; done",
+        "  run_seed $SEED &",
         "done",
+        "wait",
         "kill $GPUMON",
         "echo ALLDONE >> /content/logs/progress.txt",
     ])
@@ -218,8 +226,8 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         try:
             status = rt.sh(
                 "cat /content/logs/progress.txt;"
-                " f=$(ls -t /content/logs/train_*.log 2>/dev/null | head -1);"
-                ' [ -n "$f" ] && grep -E "^epoch=" "$f" | tail -1 | cut -c1-80; true',
+                " for f in /content/logs/train_*.log; do"
+                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-80; done; true',
                 quiet=True,
                 timeout=180,
             )
@@ -236,8 +244,8 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
                 seen.add(line)
                 log(line)
         epoch = [l for l in status.splitlines() if l.startswith("epoch=")]
-        if epoch:
-            print(f"    {epoch[-1]}", flush=True)
+        for line in epoch:
+            print(f"    {line}", flush=True)
         if "ALLDONE" in status:
             break
 
@@ -325,6 +333,8 @@ def main() -> int:
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
+    parser.add_argument("--parallel", type=int, default=3,
+                        help="Seeds trained at once: each waits on one CPU core, the GPU is mostly idle")
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--patience", type=int, default=20)
     parser.add_argument("--corner-jitter-copies", type=int, default=3)
