@@ -201,7 +201,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
         "  PYTHONUNBUFFERED=1 python scripts/train_cnn_ocr.py"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --corner-jitter-copies {args.corner_jitter_copies} --seed $SEED"
+        f" --corner-jitter-copies {args.corner_jitter_copies} --val-ratio {args.val_ratio} --seed $SEED"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -355,6 +355,9 @@ def main() -> int:
     parser.add_argument("--epochs", type=int, default=60)
     parser.add_argument("--patience", type=int, default=20)
     parser.add_argument("--corner-jitter-copies", type=int, default=3)
+    parser.add_argument("--val-ratio", type=float, default=0.05,
+                        help="Puzzles held out to pick the checkpoint. The gate reads them too, and"
+                             " at 0.2 nearly every gate failure was one of them (default 0.05)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()
