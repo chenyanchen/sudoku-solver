@@ -7,7 +7,9 @@ Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
 each seed and import the runs into the local mlruns/. The gate stays off the
 VM: a gate that hung there once took three trained models down with it.
 
-The runtime is the CLI's own (`colab new`), never a browser notebook's.
+The runtime is the CLI's own (`colab new`), never a browser notebook's. Keep this
+machine awake and online until the download: Colab takes back a VM nobody polls,
+and the models with it.
 
 Needs:
     - Colab CLI (`uv tool install google-colab-cli`), authenticated.
@@ -56,6 +58,9 @@ KEYCHAIN_SERVICE = "sudoku-solver-r2"
 # OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
 REMOTE_DEPS = "timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
+# Polling is what keeps the VM: with the Mac asleep, Colab took one back within
+# 38 minutes. Until then a lost connection may return, so the VM is not stopped.
+LOST_MIN = 45
 SYNTH_CORNER = "assets/synth_corner_v2"  # scripts/synth_corner_data.py output, under data/ and in R2
 
 
@@ -257,7 +262,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             if attempt == 3:
                 raise
     seen: set[str] = set()
-    failures = 0
+    last_seen = time.time()
     while True:
         time.sleep(args.poll)
         try:
@@ -268,11 +273,11 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
                 quiet=True,
                 timeout=180,
             )
-            failures = 0
+            last_seen = time.time()
         except RuntimeError as e:
-            failures += 1
-            log(f"poll failed ({failures}/5): {str(e)[:200]}")
-            if failures >= 5:
+            lost = (time.time() - last_seen) / 60
+            log(f"no answer for {lost:.0f} min: {str(e)[-200:].strip()}")
+            if lost > LOST_MIN or "not found" in str(e):
                 raise
             continue
         for line in status.splitlines():
