@@ -27,6 +27,7 @@ Usage:
     python scripts/sync_data.py push --split train --dry-run
     python scripts/sync_data.py pull --split train
     python scripts/sync_data.py pull --split uploads
+    python scripts/sync_data.py pull --split assets/synth_corner_v2
 """
 
 from __future__ import annotations
@@ -293,8 +294,8 @@ def resolve_split(split: str, repo_root: Path = REPO_ROOT) -> tuple[str, Path, l
         return "datasets/testset/", data_dir / "testset", test_keys
     if split == "uploads":
         return "uploads/", data_dir / "production" / "images", None
-    if split == "assets":
-        return "assets/", data_dir / "assets", None
+    if split == "assets" or (split.startswith("assets/") and ".." not in split):
+        return f"{split}/", data_dir / split, None
     raise ValueError(f"Unknown split: {split!r}")
 
 
@@ -429,7 +430,7 @@ def sync_status(client: R2Client, split: str, repo_root: Path = REPO_ROOT) -> di
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Sync sudoku-solver datasets with Cloudflare R2.")
     parser.add_argument("action", choices=("status", "push", "pull"))
-    parser.add_argument("--split", choices=SPLITS, required=True)
+    parser.add_argument("--split", required=True, help=f"{', '.join(SPLITS)}, or one directory of assets: assets/<dir>")
     parser.add_argument("--bucket", default=None, help="Override R2_BUCKET")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--workers", type=int, default=8)

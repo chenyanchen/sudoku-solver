@@ -1,4 +1,4 @@
-"""Train the 9x9 OCR CNN on a Colab GPU runtime created by the Colab CLI, then release it.
+"""Train the 9x9 OCR CNN or Corner CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone the pushed HEAD, pull training images from
 R2, train N random seeds, export each, download everything to
@@ -22,9 +22,10 @@ Needs:
 Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
+    uv run python scripts/colab_train.py --model corner --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py cnn --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {cnn,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -50,11 +52,35 @@ REMOTE_REPO = "/content/sudoku-solver"
 REMOTE_OUT = "/content/out"
 R2_VARS = ("R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
 KEYCHAIN_SERVICE = "sudoku-solver-r2"
-EXPERIMENT = "sudoku-cnn-ocr"
 # Colab images ship torch with CUDA; these are the rest of the `ml` extra the
 # OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
 REMOTE_DEPS = "timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
+SYNTH_CORNER = "assets/synth_corner_v2"  # scripts/synth_corner_data.py output, under data/ and in R2
+
+
+@dataclass(frozen=True)
+class Kind:
+    experiment: str
+    train: str  # command; --version, --epochs, --patience, --val-ratio and --seed are appended
+    export: str
+    model_env: str  # what makes the gate read with the candidate
+    release: str
+    epochs: int
+    patience: int
+    val_ratio: float
+    splits: tuple[str, ...] = ("train",)
+
+
+KINDS = {
+    # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
+    "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py --corner-jitter-copies 3",
+                "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 20, 0.05),
+    "corner": Kind("sudoku-corner-cnn",
+                   f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
+                   "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
+                   ("train", SYNTH_CORNER)),
+}
 
 
 def log(msg: str) -> None:
@@ -165,7 +191,7 @@ class Runtime:
         self.cli("download", "-s", self.name, remote, str(local), timeout=900)
 
 
-def setup(rt: Runtime, sha: str, creds: dict[str, str]) -> None:
+def setup(rt: Runtime, sha: str, creds: dict[str, str], kind: Kind) -> None:
     log(f"cloning {sha[:7]} and installing deps")
     rt.sh(
         "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
@@ -182,11 +208,12 @@ def setup(rt: Runtime, sha: str, creds: dict[str, str]) -> None:
     log("pulling training images from R2")
     rt.sh(
         "set -eo pipefail; chmod 600 /root/.r2env; . /root/.r2env;"
-        " python scripts/sync_data.py pull --split train | tail -3; rm -f /root/.r2env"
+        + "".join(f" python scripts/sync_data.py pull --workers 16 --split {split} | tail -3;" for split in kind.splits)
+        + " rm -f /root/.r2env"
     )
 
 
-def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
+def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -> None:
     runner = "\n".join([
         "#!/bin/bash",
         f"cd {REMOTE_REPO}",
@@ -194,14 +221,14 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
         "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used --format=csv -l 30 > /content/logs/gpu.csv 2>&1 &",
         "GPUMON=$!",
         # Seeds starting at once would each create the experiment.
-        f"python -c 'from scripts._tracking import use_repo_mlruns; use_repo_mlruns(\"{EXPERIMENT}\")'",
+        f"python -c 'from scripts._tracking import use_repo_mlruns; use_repo_mlruns(\"{kind.experiment}\")'",
         "disown",  # so that `wait` waits for the seeds only
         "run_seed() {",
         "  local SEED=$1 T0=$(date +%s)",
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
-        "  PYTHONUNBUFFERED=1 python scripts/train_cnn_ocr.py"
+        f"  PYTHONUNBUFFERED=1 python {kind.train}"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --corner-jitter-copies {args.corner_jitter_copies} --val-ratio {args.val_ratio} --seed $SEED"
+        f" --val-ratio {args.val_ratio} --seed $SEED"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -252,48 +279,50 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace) -> None:
             break
 
 
-def export(rt: Runtime, seeds: list[int]) -> None:
+def export(rt: Runtime, seeds: list[int], kind: Kind) -> None:
     log("exporting ONNX")
     rt.sh(
         f"mkdir -p {REMOTE_OUT}; for SEED in {' '.join(map(str, seeds))}; do"
         " RUN=$(grep -lx \"$SEED\" mlruns/*/*/params/seed | head -1 | cut -d/ -f1-3);"
         ' [ -z "$RUN" ] && { echo "seed $SEED: no run"; continue; };'
         " CK=$(ls $RUN/artifacts/*.pt | head -1);"
-        f' python scripts/export_cnn_onnx.py --checkpoint "$CK" --output {REMOTE_OUT}/seed$SEED.onnx > /dev/null 2>&1'
+        f' python {kind.export} --checkpoint "$CK" --output {REMOTE_OUT}/seed$SEED.onnx > /dev/null 2>&1'
         ' || echo "seed $SEED: export failed";'
         f" done; cp /content/logs/* {REMOTE_OUT}/;"
         f" tar -czf /content/colab_out.tgz -C /content out -C {REMOTE_REPO} mlruns"
     )
 
 
-def gate(out_dir: Path, seeds: list[int]) -> None:
+def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
     """The strict release gate on every exported seed, all at once."""
     log("running the strict release gate on each seed")
     running = {}
+    ocr = REPO_ROOT / "models" / "releases" / "sudoku_digit_cnn.onnx"
     for seed in seeds:
         model = out_dir / f"seed{seed}.onnx"
         if model.exists():
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
-                    [sys.executable, "scripts/eval_cnn_ocr.py", "--cnn-model", str(model), "--strict",
+                    [sys.executable, "scripts/eval_cnn_ocr.py", "--strict",
+                     "--cnn-model", str(model if kind.model_env == "CNN_MODEL_PATH" else ocr),
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
-                    cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(model)},
+                    cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(ocr), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
                 )
     for seed, process in running.items():
         log(f"seed {seed}: gate rc={process.wait()}")
 
 
-def import_runs(src_mlruns: Path) -> dict[str, Path]:
+def import_runs(src_mlruns: Path, experiment: str) -> dict[str, Path]:
     """Copy the VM's runs into the local experiment of the same name; return seed -> run dir."""
     local = REPO_ROOT / "mlruns"
     local_exp = None
     for meta in local.glob("*/meta.yaml"):
-        if re.search(rf"^name: {re.escape(EXPERIMENT)}$", meta.read_text(), re.M):
+        if re.search(rf"^name: {re.escape(experiment)}$", meta.read_text(), re.M):
             local_exp = meta.parent.name
     runs: dict[str, Path] = {}
     for exp_meta in src_mlruns.glob("*/meta.yaml"):
-        if not re.search(rf"^name: {re.escape(EXPERIMENT)}$", exp_meta.read_text(), re.M):
+        if not re.search(rf"^name: {re.escape(experiment)}$", exp_meta.read_text(), re.M):
             continue
         remote_exp = exp_meta.parent.name
         target_exp = local_exp or remote_exp
@@ -318,7 +347,7 @@ def metric_series(run: Path, name: str) -> list[float]:
     return [float(line.split()[1]) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
-def report(out_dir: Path, runs: dict[str, Path], seeds: list[int]) -> None:
+def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -> None:
     progress = (out_dir / "progress.txt").read_text() if (out_dir / "progress.txt").exists() else ""
     wall = dict(re.findall(r"END seed=(\d+) rc=\d+ wall_s=(\d+)", progress))
     print()
@@ -342,25 +371,28 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int]) -> None:
               f" {wall.get(seed, ''):>6}  {result}")
     print()
     print("Release a run that passed (pick without looking at the test set):")
-    print("  uv run --extra ml python scripts/release_model.py cnn --version <YYYYMMDD.N> --run-id <run_id>")
+    print(f"  uv run --extra ml python scripts/release_model.py {kind.release} --version <YYYYMMDD.N> --run-id <run_id>")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Train the 9x9 OCR CNN on a Colab runtime created by the Colab CLI.")
+    parser = argparse.ArgumentParser(description="Train a model on a Colab runtime created by the Colab CLI.")
+    parser.add_argument("--model", choices=KINDS, default="ocr")
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
     parser.add_argument("--parallel", type=int, default=2,
                         help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
-    parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--patience", type=int, default=20)
-    parser.add_argument("--corner-jitter-copies", type=int, default=3)
-    parser.add_argument("--val-ratio", type=float, default=0.05,
-                        help="Puzzles held out to pick the checkpoint. The gate reads them too, and"
-                             " at 0.2 nearly every gate failure was one of them (default 0.05)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 80 (corner)")
+    parser.add_argument("--patience", type=int, help="Default: 20 (ocr), 80 (corner)")
+    parser.add_argument("--val-ratio", type=float,
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (corner)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()
+    kind = KINDS[args.model]
+    for name in ("epochs", "patience", "val_ratio"):
+        if getattr(args, name) is None:
+            setattr(args, name, getattr(kind, name))
 
     if Path.cwd().resolve() != REPO_ROOT:
         raise SystemExit(f"Run from the repo root ({REPO_ROOT}).")
@@ -372,7 +404,7 @@ def main() -> int:
         raise SystemExit(f"HEAD {sha[:7]} is not on origin; push it first (the VM clones from GitHub).")
     creds = r2_credentials()
     seeds = random.SystemRandom().sample(range(10**6), args.seeds)
-    tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-v{args.version}")
+    tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
     out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
     log(f"seeds {seeds}; artifacts -> {out_dir.relative_to(REPO_ROOT)}")
 
@@ -380,9 +412,9 @@ def main() -> int:
     started = time.time()
     try:
         rt.create()
-        setup(rt, sha, creds)
-        train(rt, seeds, args)
-        export(rt, seeds)
+        setup(rt, sha, creds, kind)
+        train(rt, seeds, args, kind)
+        export(rt, seeds, kind)
         out_dir.mkdir(parents=True, exist_ok=True)
         archive = out_dir / "colab_out.tgz"
         rt.download("/content/colab_out.tgz", archive)
@@ -398,9 +430,9 @@ def main() -> int:
     for item in (out_dir / "out").iterdir():
         item.replace(out_dir / item.name)
     (out_dir / "out").rmdir()
-    runs = import_runs(out_dir / "mlruns")
-    gate(out_dir, seeds)
-    report(out_dir, runs, seeds)
+    runs = import_runs(out_dir / "mlruns", kind.experiment)
+    gate(out_dir, seeds, kind)
+    report(out_dir, runs, seeds, kind)
     return 0
 
 
