@@ -7,8 +7,8 @@ Both take a letterboxed RGB image and output 8 values in [0, 1]:
   pooling and a regression head. Pooling discards where features are, so the
   corners are coarse.
 - ``heatmap`` (2.x): the same backbone with a small FPN to stride 4, one
-  heatmap per corner, and a soft-argmax that turns each heatmap into
-  sub-pixel coordinates.
+  heatmap per corner, and a soft-argmax around each heatmap's peak that
+  turns it into sub-pixel coordinates.
 - ``tiny_<w4>-<w8>-<w16>-<w32>`` (3.x): the heatmap head on a small
   depthwise-separable backbone trained from scratch, with the given widths at
   strides 4 to 32 (two convs each, after a stride-2 stem to 16 channels).
@@ -23,6 +23,7 @@ from __future__ import annotations
 ARCHS = ("regress", "heatmap", "tiny_16-32-64-128", "tiny_16-32-64-128_ctx")
 FPN_CHANNELS = 64
 TINY_FPN_CHANNELS = 32
+PEAK_RADIUS = 4  # in heatmap pixels: four sigmas of the training target
 
 
 def _import():
@@ -46,6 +47,26 @@ def soft_argmax(logits):
     x = (prob.sum(dim=2) * xs).sum(dim=-1)
     y = (prob.sum(dim=3) * ys).sum(dim=-1)
     return torch.stack([x, y], dim=-1), prob
+
+
+def peak_argmax(prob):
+    """(N, K, H, W) probabilities -> (N, K, 2) coordinates in [0, 1], averaged near each peak only.
+
+    With two grids on a page a heatmap has two peaks, and the mean of all of it
+    lies between the grids.
+    """
+    _, torch, _, _ = _import()
+    n, k, h, w = prob.shape
+    peak = prob.reshape(n, k, h * w).argmax(dim=-1)
+    xs = torch.arange(w, dtype=prob.dtype, device=prob.device)
+    ys = torch.arange(h, dtype=prob.dtype, device=prob.device)
+    near_x = (xs - (peak % w).to(prob.dtype)[..., None]).abs() <= PEAK_RADIUS
+    near_y = (ys - torch.div(peak, w, rounding_mode="floor").to(prob.dtype)[..., None]).abs() <= PEAK_RADIUS
+    near = prob * near_x[..., None, :].to(prob.dtype) * near_y[..., :, None].to(prob.dtype)
+    total = near.sum(dim=(-2, -1))
+    x = (near.sum(dim=2) * (xs + 0.5)).sum(dim=-1) / total / w
+    y = (near.sum(dim=3) * (ys + 0.5)).sum(dim=-1) / total / h
+    return torch.stack([x, y], dim=-1)
 
 
 def create_corner_model(arch: str = "regress", pretrained: bool = True):
@@ -170,7 +191,7 @@ def _heatmap_model(backbone, channels, fpn_channels: int):
             return self.head(y)
 
         def forward(self, x):
-            coords, _ = soft_argmax(self.heatmaps(x))
-            return coords.flatten(1)
+            _, prob = soft_argmax(self.heatmaps(x))
+            return peak_argmax(prob).flatten(1)
 
     return CornerHeatmapCNN()

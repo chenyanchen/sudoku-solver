@@ -2,13 +2,14 @@
 
 Each image is a grid (random line weights, colors, fonts, shading, highlights)
 on a page with the distractors real images have: keypads, neighbouring grids,
-decorative frames, titles, text and UI blocks. Half are "screenshots" (axis
+decorative frames, titles, text and UI blocks. Of two whole grids on a page the
+label is the first in reading order. Half are "screenshots" (axis
 aligned, any crop); half are "photos" (page on a background, perspective,
 rotation, paper bend, uneven light, glare, moiré, blur, noise). Corners are the
 centres of the grid's outer lines, mapped through every geometric step.
 
 Usage:
-    uv run --extra ml python scripts/synth_corner_data.py --count 6000 --seed 0
+    uv run --extra ml python scripts/synth_corner_data.py --count 6000 --seed 4 --out data/assets/synth_corner_v3
 Writes <out>/images/*.jpg and <out>/labels.csv (the sudoku_corners.csv schema).
 """
 
@@ -17,6 +18,8 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+import os
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -228,6 +231,14 @@ class Renderer:
             mr = max(mr, g * self.u(0.45, 0.8))
         elif keypad in ("below", "row", "rows"):
             mb = max(mb, g * self.u(0.2, 0.45))
+        # A second whole grid of the same size. The label is the first in reading
+        # order, so whole ones come below or to the right only.
+        twin = None if tight or keypad or not self.p(0.4) else r.choice(["below", "right"])
+        twin_gap = self.u(0.2, 3) * cell
+        if twin == "below":
+            mb = twin_gap + g + self.u(0.03, 0.8) * g
+        elif twin == "right":
+            mr = twin_gap + g + self.u(0.03, 0.8) * g
         W, H = int(ml + g + mr), int(mt + g + mb)
         page = np.empty((H, W, 3), np.uint8)
         page[:] = st["paper"]
@@ -292,12 +303,22 @@ class Renderer:
                                              width=max(1, int(cell * 0.03)))
                         dr.text((kx + kc / 2, ky + kc / 2), str(i % 9 + 1), font=kf, fill=st["ink"], anchor="mm")
         page[:] = np.asarray(img)
-        if not tight and self.p(0.2):  # neighbouring grid, cut by the page edge
-            side = self.rng.choice(["l", "r"])
-            off = self.u(0.15, 0.6) * cell
-            nx = x0 - g - off if side == "l" else x0 + g + off
-            if (side == "l" and ml > off + 5) or (side == "r" and mr > off + 5 and keypad not in ("right", "box")):
-                self.draw_grid(page, nx, y0 + self.u(-0.3, 0.3) * g, cell, st, distractor=True)
+        if twin:
+            style = self.style() if self.p(0.1) else st
+            shift = self.u(-0.02, 0.02) * g
+            self.draw_grid(page, *((x0 + shift, y0 + g + twin_gap) if twin == "below" else (x0 + g + twin_gap, y0 + shift)),
+                           cell, style, distractor=True)
+        if not tight and self.p(0.3):  # neighbouring grid, cut by the page edge
+            side = self.rng.choice(["l", "r", "t", "b"])
+            off = self.u(0.15, 0.6 if side in "lr" else 3) * cell
+            room = {"l": ml, "r": mr, "t": mt, "b": mb}[side] - off
+            taken = (side == "r" and (keypad in ("right", "box") or twin == "right")
+                     or side == "b" and (keypad in ("below", "row", "rows") or twin == "below"))
+            if 5 < room < 0.95 * g and not taken:  # with more room it would be whole
+                slide = self.u(-0.3, 0.3) * g if side in "lr" else self.u(-0.05, 0.05) * g
+                nx, ny = {"l": (x0 - g - off, y0 + slide), "r": (x0 + g + off, y0 + slide),
+                          "t": (x0 + slide, y0 - g - off), "b": (x0 + slide, y0 + g + off)}[side]
+                self.draw_grid(page, nx, ny, cell, st, distractor=True)
         if not tight and self.p(0.2):  # decorative frame(s)
             img = Image.fromarray(page)
             dr = ImageDraw.Draw(img)
@@ -428,21 +449,12 @@ class Renderer:
         return img, corners.astype(np.float32)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Render synthetic Sudoku images with exact corners")
-    parser.add_argument("--count", type=int, default=6000)
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", type=Path, default=REPO_ROOT / "data" / "synth_corner")
-    parser.add_argument("--fonts", type=Path, action="append", default=[],
-                        help="Extra directories with .ttf/.otf/.ttc fonts (useful on Linux/Colab)")
-    args = parser.parse_args()
-
-    fonts = find_fonts(extra_dirs=args.fonts)
-    print(f"{len(fonts)} fonts")
-    (args.out / "images").mkdir(parents=True, exist_ok=True)
+def _render(seed: int, indices: range, out: Path, font_dirs: list[Path]) -> list[list[str]]:
+    """Write images `indices` and return their label rows; each depends on (seed, index) only."""
+    fonts = find_fonts(extra_dirs=font_dirs)
     rows = []
-    for i in range(args.count):
-        rng = np.random.default_rng([args.seed, i])
+    for i in indices:
+        rng = np.random.default_rng([seed, i])
         renderer = Renderer(rng, fonts)
         while True:
             img, corners = renderer.sample()
@@ -451,11 +463,28 @@ def main() -> int:
                 break
         name = f"synth_{i:05d}.jpg"
         bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-        cv2.imwrite(str(args.out / "images" / name), bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(55, 96))])
+        cv2.imwrite(str(out / "images" / name), bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(55, 96))])
         norm = np.clip(corners / [w, h], 0, 1)
         rows.append([name] + [f"{v:.6f}" for v in norm.flatten()])
-        if (i + 1) % 500 == 0:
-            print(f"{i + 1}/{args.count}")
+    return rows
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Render synthetic Sudoku images with exact corners")
+    parser.add_argument("--count", type=int, default=6000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--out", type=Path, default=REPO_ROOT / "data" / "synth_corner")
+    parser.add_argument("--workers", type=int, default=os.cpu_count())
+    parser.add_argument("--fonts", type=Path, action="append", default=[],
+                        help="Extra directories with .ttf/.otf/.ttc fonts (useful on Linux/Colab)")
+    args = parser.parse_args()
+
+    print(f"{len(find_fonts(extra_dirs=args.fonts))} fonts")
+    (args.out / "images").mkdir(parents=True, exist_ok=True)
+    parts = [range(i, min(i + 100, args.count)) for i in range(0, args.count, 100)]
+    with ProcessPoolExecutor(args.workers) as pool:
+        jobs = [pool.submit(_render, args.seed, part, args.out, args.fonts) for part in parts]
+        rows = [row for job in jobs for row in job.result()]
     with (args.out / "labels.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["image", "x_tl", "y_tl", "x_tr", "y_tr", "x_br", "y_br", "x_bl", "y_bl"])
