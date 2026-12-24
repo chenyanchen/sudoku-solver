@@ -27,7 +27,7 @@ Usage:
     python scripts/sync_data.py push --split train --dry-run
     python scripts/sync_data.py pull --split train
     python scripts/sync_data.py pull --split uploads
-    python scripts/sync_data.py pull --split assets/synth_corner_v2
+    python scripts/sync_data.py pull --split assets/synth_corner_v3
 """
 
 from __future__ import annotations
