@@ -1,0 +1,41 @@
+{
+  "model_type": "corner_cnn",
+  "model_version": "20261224.1",
+  "source_run_id": "92a27b9bd01e4dc1ad19f16a61128594",
+  "source_experiment_id": "316961318942125732",
+  "source_metric_name": "warp_iou",
+  "source_metric_value": 0.9812662704629408,
+  "source_git_commit": "41a5640fc6fa84681407c0c491b82e6ff34e312d",
+  "source_git_dirty": "false",
+  "source_git_diff_sha256": null,
+  "training_data_sha256": {
+    "corners": "e85dd3150d763d8efd8e4aaa29cc9f95cffa83c871488b1e218af249e8816da2",
+    "synth_labels": "3db9732774c927ca110c90ca836d08a7ad7df8d4edcd7160127123a96710cc7b",
+    "images": "02a7f34bb3361fbfd37ef2e46eeb83ffb05f4a47a275473ed57b35301d1e2fd6"
+  },
+  "training_params": {
+    "num_train": "221",
+    "seed": "718116",
+    "backbone_lr": "0.001",
+    "num_synth": "6000",
+    "num_params": "212964",
+    "patience": "80",
+    "input_size": "384",
+    "freeze_epochs": "0",
+    "weight_decay": "0.0001",
+    "num_val": "28",
+    "version": "4.4.0",
+    "epochs": "80",
+    "arch": "tiny_32-64-128-256_ctx",
+    "heatmap_sigma": "1.0",
+    "batch_size": "32",
+    "val_ratio": "0.1",
+    "device": "cuda",
+    "head_lr": "0.001",
+    "pretrained": "False",
+    "real_repeat": "10"
+  },
+  "release_git_commit": "41a5640fc6fa84681407c0c491b82e6ff34e312d",
+  "release_git_dirty": "false",
+  "released_at_utc": "2026-12-24T06:29:08.497659+00:00"
+}
