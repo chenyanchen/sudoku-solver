@@ -61,7 +61,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
-SYNTH_CORNER = "assets/synth_corner_v2"  # scripts/synth_corner_data.py output, under data/ and in R2
+SYNTH_CORNER = "assets/synth_corner_v3"  # scripts/synth_corner_data.py output, under data/ and in R2
 
 
 @dataclass(frozen=True)

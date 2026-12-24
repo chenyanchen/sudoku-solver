@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from backend.cv.corner_cnn_arch import ARCHS, create_corner_model, soft_argmax
+from backend.cv.corner_cnn_arch import ARCHS, create_corner_model, peak_argmax, soft_argmax
 
 
 @pytest.mark.parametrize("arch", ARCHS)
@@ -25,6 +25,17 @@ def test_soft_argmax_finds_a_sharp_peak():
 
     assert torch.allclose(coords[0, 0], torch.tensor([48.5 / 64, 16.5 / 64]), atol=1e-4)
     assert torch.isclose(prob.sum(), torch.tensor(1.0))
+
+
+def test_peak_argmax_ignores_a_second_grid():
+    logits = torch.full((1, 1, 64, 96), -50.0)
+    logits[0, 0, 16, 48] = 10.0
+    logits[0, 0, 16, 49] = 10.0
+    logits[0, 0, 50, 48] = 9.9  # nearly as high: the mean of both is at row 32
+
+    _, prob = soft_argmax(logits)
+
+    assert torch.allclose(peak_argmax(prob)[0, 0], torch.tensor([49 / 96, 16.5 / 64]), atol=1e-4)
 
 
 def test_tiny_model_takes_any_multiple_of_32():

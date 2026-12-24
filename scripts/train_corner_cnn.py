@@ -86,13 +86,14 @@ def _corners_to_letterbox(
 
 
 def _apply_augmentation(
-    image: np.ndarray, corners: np.ndarray
+    image: np.ndarray, corners: np.ndarray, flip: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply geometric + photometric augmentation to image and corners.
 
     Args:
         image: (size, size, 3) uint8 letterboxed image
         corners: (4, 2) normalized [0,1] in letterbox space
+        flip: also mirror half of the images
 
     Returns:
         (augmented_image, augmented_corners)
@@ -126,7 +127,7 @@ def _apply_augmentation(
         pts = (M @ pts_h.T).T
 
     # Horizontal flip
-    if random.random() < 0.5:
+    if flip and random.random() < 0.5:
         image = cv2.flip(image, 1)
         pts[:, 0] = w - pts[:, 0]
         # Swap TL<->TR, BL<->BR
@@ -224,10 +225,12 @@ class CornerDataset:
     """PyTorch Dataset for corner regression; images are letterboxed once and cached.
 
     `close(i)` says which samples are cached as close_view(), drawn from `rng`.
+    Synthetic pages with two grids are labeled with the first in reading order,
+    so they are not mirrored (`flip`).
     """
 
     def __init__(self, samples, augment: bool, size: int = INPUT_SIZE, close=lambda i: False,
-                 rng: random.Random | None = None):
+                 rng: random.Random | None = None, flip: bool = True):
         torch, _, Dataset = _import_torch()
         cache = []
         for i, (img_path, corners) in enumerate(samples):
@@ -247,7 +250,7 @@ class CornerDataset:
             def __getitem__(self, idx):
                 padded, lb_corners = cache[idx]
                 if augment:
-                    padded, lb_corners = _apply_augmentation(padded, lb_corners)
+                    padded, lb_corners = _apply_augmentation(padded, lb_corners, flip)
                 # HWC BGR → CHW RGB; to_input() scales it on the device, where that is cheap.
                 return torch.from_numpy(padded[:, :, ::-1].transpose(2, 0, 1).copy()), torch.from_numpy(lb_corners.flatten())
 
@@ -260,9 +263,13 @@ def to_input(images, device):
 
 
 def heatmap_loss(model, images, targets, sigma: float):
-    """Coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style)."""
+    """Coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style).
+
+    The L1 is on the mean of the whole heatmap, which pulls stray peaks in; the
+    corners returned are the ones the exported model gives.
+    """
     torch, _, _ = _import_torch()
-    from backend.cv.corner_cnn_arch import soft_argmax
+    from backend.cv.corner_cnn_arch import peak_argmax, soft_argmax
 
     coords, prob = soft_argmax(model.heatmaps(images))
     n, k, h, w = prob.shape
@@ -275,7 +282,7 @@ def heatmap_loss(model, images, targets, sigma: float):
     gauss = torch.exp(-((xs[None, None, None, :] - tx) ** 2 + (ys[None, None, :, None] - ty) ** 2) / (2 * sigma ** 2))
     gauss = gauss / gauss.sum(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
     kl = (gauss * (torch.log(gauss.clamp_min(1e-12)) - torch.log(prob.clamp_min(1e-12)))).sum(dim=(-2, -1)).mean()
-    return coord_loss + kl, coords.flatten(1)
+    return coord_loss + kl, peak_argmax(prob.detach()).flatten(1)
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +380,8 @@ def main() -> int:
              for _ in range(min(CLOSE_DRAWS, args.real_repeat))]
     train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])]
     if synth_samples:
-        train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng).impl)
+        train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng,
+                                        flip=False).impl)
     # Augmentation keeps a Colab GPU waiting. Workers are forked there; on macOS each would copy the cache.
     workers = {"num_workers": 2, "persistent_workers": True} if device.type == "cuda" else {}
     train_loader = DataLoader(ConcatDataset(train_sets), batch_size=args.batch_size, shuffle=True, **workers)
