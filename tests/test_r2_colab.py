@@ -210,3 +210,10 @@ def test_colab_font_discovery_finds_nested_linux_fonts(tmp_path):
     linux_16_fonts = synth_16x16_grids._discover_linux_fonts((tmp_path / "usr_fonts",))
     assert str(good) in linux_16_fonts
     assert str(held_out) not in linux_16_fonts
+
+
+def test_one_directory_of_assets_is_a_split(tmp_path):
+    prefix, root, manifest = sync_data.resolve_split("assets/fonts", repo_root=tmp_path)
+    assert (prefix, root, manifest) == ("assets/fonts/", tmp_path / "data" / "assets" / "fonts", None)
+    with pytest.raises(ValueError):
+        sync_data.resolve_split("assets/../labels", repo_root=tmp_path)

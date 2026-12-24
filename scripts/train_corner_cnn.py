@@ -25,6 +25,7 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from backend.cv.corner_cnn_detector import crop_around
 from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
 from scripts._provenance import file_sha256, file_sha256_many, git_state
 from scripts._tracking import use_repo_mlruns
@@ -46,6 +47,9 @@ def _import_torch():
 # ---------------------------------------------------------------------------
 
 INPUT_SIZE = 256  # default; --input-size
+CUT_RATIO, CUT_MAX = 0.4, 0.1  # close views cropped into the grid, and how far (a cell is 0.11)
+ROUGH = 0.1  # error of the first quad's corners, as a part of the grid's extent
+CLOSE_DRAWS = 5  # close views cached per real image
 
 
 def _letterbox(image: np.ndarray, size: int = INPUT_SIZE) -> tuple[np.ndarray, float, float, float]:
@@ -82,13 +86,14 @@ def _corners_to_letterbox(
 
 
 def _apply_augmentation(
-    image: np.ndarray, corners: np.ndarray
+    image: np.ndarray, corners: np.ndarray, flip: bool = True
 ) -> tuple[np.ndarray, np.ndarray]:
     """Apply geometric + photometric augmentation to image and corners.
 
     Args:
         image: (size, size, 3) uint8 letterboxed image
         corners: (4, 2) normalized [0,1] in letterbox space
+        flip: also mirror half of the images
 
     Returns:
         (augmented_image, augmented_corners)
@@ -122,7 +127,7 @@ def _apply_augmentation(
         pts = (M @ pts_h.T).T
 
     # Horizontal flip
-    if random.random() < 0.5:
+    if flip and random.random() < 0.5:
         image = cv2.flip(image, 1)
         pts[:, 0] = w - pts[:, 0]
         # Swap TL<->TR, BL<->BR
@@ -186,16 +191,54 @@ def load_synthetic(synth_dir: Path):
             for name, corners in load_corner_labels(synth_dir / "labels.csv").items()]
 
 
-class CornerDataset:
-    """PyTorch Dataset for corner regression; images are letterboxed once and cached."""
+def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
+    """What the detector's refine() sees around a rough first quad.
 
-    def __init__(self, samples, augment: bool, size: int = INPUT_SIZE):
+    Some images first lose up to CUT_MAX of the grid's extent at one or two
+    edges, as a screenshot crops a board: those corners end up in the gray.
+    """
+    h, w = image.shape[:2]
+    pts = (corners * [w, h]).astype(np.float32)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    if rng.random() < CUT_RATIO:
+        for side in rng.sample(("left", "top", "right", "bottom"), rng.choice((1, 2))):
+            axis = 0 if side in ("left", "right") else 1
+            depth = rng.uniform(0, CUT_MAX) * (hi[axis] - lo[axis])
+            size = image.shape[1 - axis]
+            if side in ("left", "top"):
+                cut = int(np.clip(lo[axis] + depth, 0, size - 1))
+                image = image[:, cut:] if axis == 0 else image[cut:]
+                pts[:, axis] -= cut
+                lo[axis] -= cut
+                hi[axis] -= cut
+            else:
+                cut = int(np.clip(hi[axis] - depth, 1, size))
+                image = image[:, :cut] if axis == 0 else image[:cut]
+    h, w = image.shape[:2]
+    # The first quad is a little off, and never outside the image.
+    rough = pts + np.float32([[rng.uniform(-ROUGH, ROUGH) for _ in range(2)] for _ in range(4)]) * (hi - lo)
+    crop, offset = crop_around(image, np.clip(rough, 0, [w - 1, h - 1]).astype(np.float32))
+    return crop, (pts - offset) / np.float32([crop.shape[1], crop.shape[0]])
+
+
+class CornerDataset:
+    """PyTorch Dataset for corner regression; images are letterboxed once and cached.
+
+    `close(i)` says which samples are cached as close_view(), drawn from `rng`.
+    Synthetic pages with two grids are labeled with the first in reading order,
+    so they are not mirrored (`flip`).
+    """
+
+    def __init__(self, samples, augment: bool, size: int = INPUT_SIZE, close=lambda i: False,
+                 rng: random.Random | None = None, flip: bool = True):
         torch, _, Dataset = _import_torch()
         cache = []
-        for img_path, corners in samples:
+        for i, (img_path, corners) in enumerate(samples):
             image = cv2.imread(str(img_path))
             if image is None:
                 raise FileNotFoundError(f"Cannot read: {img_path}")
+            if close(i):
+                image, corners = close_view(image, corners, rng)
             h, w = image.shape[:2]
             padded, scale, pad_x, pad_y = _letterbox(image, size)
             cache.append((padded, _corners_to_letterbox(corners, w, h, scale, pad_x, pad_y, size)))
@@ -207,18 +250,26 @@ class CornerDataset:
             def __getitem__(self, idx):
                 padded, lb_corners = cache[idx]
                 if augment:
-                    padded, lb_corners = _apply_augmentation(padded, lb_corners)
-                # HWC BGR → CHW RGB, float32 [0, 1]
-                tensor = padded[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
-                return torch.from_numpy(tensor.copy()), torch.from_numpy(lb_corners.flatten())
+                    padded, lb_corners = _apply_augmentation(padded, lb_corners, flip)
+                # HWC BGR → CHW RGB; to_input() scales it on the device, where that is cheap.
+                return torch.from_numpy(padded[:, :, ::-1].transpose(2, 0, 1).copy()), torch.from_numpy(lb_corners.flatten())
 
         self.impl = _Impl()
 
 
+def to_input(images, device):
+    """uint8 batch -> float32 in [0, 1] on the device."""
+    return images.to(device).float() / 255.0
+
+
 def heatmap_loss(model, images, targets, sigma: float):
-    """Coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style)."""
+    """Coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style).
+
+    The L1 is on the mean of the whole heatmap, which pulls stray peaks in; the
+    corners returned are the ones the exported model gives.
+    """
     torch, _, _ = _import_torch()
-    from backend.cv.corner_cnn_arch import soft_argmax
+    from backend.cv.corner_cnn_arch import peak_argmax, soft_argmax
 
     coords, prob = soft_argmax(model.heatmaps(images))
     n, k, h, w = prob.shape
@@ -231,7 +282,7 @@ def heatmap_loss(model, images, targets, sigma: float):
     gauss = torch.exp(-((xs[None, None, None, :] - tx) ** 2 + (ys[None, None, :, None] - ty) ** 2) / (2 * sigma ** 2))
     gauss = gauss / gauss.sum(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
     kl = (gauss * (torch.log(gauss.clamp_min(1e-12)) - torch.log(prob.clamp_min(1e-12)))).sum(dim=(-2, -1)).mean()
-    return coord_loss + kl, coords.flatten(1)
+    return coord_loss + kl, peak_argmax(prob.detach()).flatten(1)
 
 
 # ---------------------------------------------------------------------------
@@ -322,12 +373,23 @@ def main() -> int:
     train_samples, val_samples = split_dataset(samples, args.labels, args.val_ratio, args.seed)
     synth_samples = load_synthetic(args.synth) if args.synth else []
     size = args.input_size
-    train_sets = [CornerDataset(train_samples, augment=True, size=size).impl] * args.real_repeat
+    # Every real image is seen whole and close up, real_repeat times each; every other synthetic one is close up.
+    rng = random.Random(args.seed)
+    whole = CornerDataset(train_samples, augment=True, size=size).impl
+    close = [CornerDataset(train_samples, augment=True, size=size, close=lambda i: True, rng=rng).impl
+             for _ in range(min(CLOSE_DRAWS, args.real_repeat))]
+    train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])]
     if synth_samples:
-        train_sets.append(CornerDataset(synth_samples, augment=True, size=size).impl)
-    train_loader = DataLoader(ConcatDataset(train_sets), batch_size=args.batch_size, shuffle=True, num_workers=0)
-    val_loader = DataLoader(
-        CornerDataset(val_samples, augment=False, size=size).impl,
+        train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng,
+                                        flip=False).impl)
+    # Augmentation keeps a Colab GPU waiting. Workers are forked there; on macOS each would copy the cache.
+    workers = {"num_workers": 2, "persistent_workers": True} if device.type == "cuda" else {}
+    train_loader = DataLoader(ConcatDataset(train_sets), batch_size=args.batch_size, shuffle=True, **workers)
+    val_loader = DataLoader(  # whole images first, then their close views
+        ConcatDataset([
+            CornerDataset(val_samples, augment=False, size=size).impl,
+            CornerDataset(val_samples, augment=False, size=size, close=lambda i: True, rng=rng).impl,
+        ]),
         batch_size=args.batch_size, shuffle=False, num_workers=0,
     )
 
@@ -393,7 +455,7 @@ def main() -> int:
             "val": sorted(path.name for path, _ in val_samples),
         }, "split.json")
 
-        best_warp_iou = -1.0
+        best_score = -1.0
         best_state = None
         epochs_no_improve = 0
 
@@ -407,7 +469,7 @@ def main() -> int:
             model.train()
             train_loss = 0.0
             for images, targets in train_loader:
-                images, targets = images.to(device), targets.to(device)
+                images, targets = to_input(images, device), targets.to(device)
                 optimizer.zero_grad(set_to_none=True)
                 loss, _ = step(images, targets)
                 loss.backward()
@@ -421,18 +483,22 @@ def main() -> int:
             val_loss = 0.0
             with torch.no_grad():
                 for images, targets in val_loader:
-                    images, targets = images.to(device), targets.to(device)
+                    images, targets = to_input(images, device), targets.to(device)
                     loss, preds = step(images, targets)
                     val_loss += loss.item()
                     all_preds.append(preds.cpu().numpy())
                     all_targets.append(targets.cpu().numpy())
             val_loss /= max(1, len(val_loader))
-            metrics = compute_metrics(np.concatenate(all_preds), np.concatenate(all_targets), size)
+            preds, targets, n = np.concatenate(all_preds), np.concatenate(all_targets), len(val_samples)
+            metrics = compute_metrics(preds[:n], targets[:n], size)
+            metrics["close_warp_iou"] = compute_metrics(preds[n:], targets[n:], size)["warp_iou"]
+            score = (metrics["warp_iou"] + metrics["close_warp_iou"]) / 2
             epoch_duration = time.time() - epoch_start
 
             print(
                 f"epoch={epoch:03d} train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
                 f"corner_mae={metrics['corner_mae']:.4f} warp_iou={metrics['warp_iou']:.4f} "
+                f"close_warp_iou={metrics['close_warp_iou']:.4f} "
                 f"({epoch_duration:.0f}s)", flush=True,
             )
             mlflow.log_metrics({
@@ -440,19 +506,21 @@ def main() -> int:
                 "val_loss": val_loss,
                 "corner_mae": metrics["corner_mae"],
                 "warp_iou": metrics["warp_iou"],
+                "close_warp_iou": metrics["close_warp_iou"],
+                "score": score,
                 "lr": optimizer.param_groups[0]["lr"],
                 "epoch_duration_sec": epoch_duration,
             }, step=epoch)
 
             # Ties go to the later epoch: the val set is small and saturates.
-            if metrics["warp_iou"] >= best_warp_iou:
-                best_warp_iou = metrics["warp_iou"]
+            if score >= best_score:
+                best_score = score
                 best_state = {
                     "state_dict": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
                     "arch": args.arch,
                     "version": args.version,
                     "input_size": size,
-                    "best_warp_iou": best_warp_iou,
+                    "best_score": best_score,
                     "epoch": epoch,
                 }
                 epochs_no_improve = 0
@@ -464,7 +532,7 @@ def main() -> int:
 
         if best_state is None:
             raise RuntimeError("No valid checkpoint produced")
-        mlflow.log_metrics({"best_warp_iou": best_warp_iou, "best_epoch": best_state["epoch"]})
+        mlflow.log_metrics({"best_score": best_score, "best_epoch": best_state["epoch"]})
 
         with tempfile.TemporaryDirectory() as tmpdir:
             pt_path = Path(tmpdir) / f"sudoku_corner_cnn_v{args.version}.pt"
@@ -472,7 +540,7 @@ def main() -> int:
             mlflow.log_artifact(str(pt_path))
 
         print(f"Run ID: {run.info.run_id}")
-        print(f"Best warp_iou: {best_warp_iou:.4f} at epoch {best_state['epoch']}")
+        print(f"Best score: {best_score:.4f} at epoch {best_state['epoch']}")
 
     return 0
 
