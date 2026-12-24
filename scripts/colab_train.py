@@ -242,12 +242,20 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
         "echo ALLDONE >> /content/logs/progress.txt",
     ])
     log(f"training seeds {seeds} in the background on the VM")
-    rt.sh(
-        f"set -e; mkdir -p /content/logs; cat > /content/logs/train.sh <<'SH'\n{runner}\nSH\n"
+    launch = (
+        "[ -e /content/logs/train.sh ] && exit 0;"  # a retry: the exec got there, its reply did not
+        f" set -e; mkdir -p /content/logs; cat > /content/logs/train.sh <<'SH'\n{runner}\nSH\n"
         "chmod +x /content/logs/train.sh;"
-        " setsid nohup /content/logs/train.sh > /content/logs/train.out 2>&1 < /dev/null & sleep 2",
-        quiet=True,
+        " setsid nohup /content/logs/train.sh > /content/logs/train.out 2>&1 < /dev/null & sleep 2"
     )
+    for attempt in range(1, 4):  # Colab CLI 0.8.0: an exec can hang without reaching the VM
+        try:
+            rt.sh(launch, quiet=True, timeout=90)
+            break
+        except RuntimeError as e:
+            log(f"launch {attempt}/3: {str(e)[:200]}")
+            if attempt == 3:
+                raise
     seen: set[str] = set()
     failures = 0
     while True:

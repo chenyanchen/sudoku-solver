@@ -248,11 +248,15 @@ class CornerDataset:
                 padded, lb_corners = cache[idx]
                 if augment:
                     padded, lb_corners = _apply_augmentation(padded, lb_corners)
-                # HWC BGR → CHW RGB, float32 [0, 1]
-                tensor = padded[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
-                return torch.from_numpy(tensor.copy()), torch.from_numpy(lb_corners.flatten())
+                # HWC BGR → CHW RGB; to_input() scales it on the device, where that is cheap.
+                return torch.from_numpy(padded[:, :, ::-1].transpose(2, 0, 1).copy()), torch.from_numpy(lb_corners.flatten())
 
         self.impl = _Impl()
+
+
+def to_input(images, device):
+    """uint8 batch -> float32 in [0, 1] on the device."""
+    return images.to(device).float() / 255.0
 
 
 def heatmap_loss(model, images, targets, sigma: float):
@@ -457,7 +461,7 @@ def main() -> int:
             model.train()
             train_loss = 0.0
             for images, targets in train_loader:
-                images, targets = images.to(device), targets.to(device)
+                images, targets = to_input(images, device), targets.to(device)
                 optimizer.zero_grad(set_to_none=True)
                 loss, _ = step(images, targets)
                 loss.backward()
@@ -471,7 +475,7 @@ def main() -> int:
             val_loss = 0.0
             with torch.no_grad():
                 for images, targets in val_loader:
-                    images, targets = images.to(device), targets.to(device)
+                    images, targets = to_input(images, device), targets.to(device)
                     loss, preds = step(images, targets)
                     val_loss += loss.item()
                     all_preds.append(preds.cpu().numpy())
