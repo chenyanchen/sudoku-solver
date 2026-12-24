@@ -29,6 +29,8 @@ _CELL = 48  # cell side after the default 1px margin
 _SMALL_DIGIT_HEIGHT = 0.45
 _TRAIN_DIGIT_HEIGHT = 0.55
 _ZOOMED_DIGIT_THRESHOLD = 0.3
+# Pencil marks are about half as tall as the digits of their grid.
+_PENCIL_MARK_HEIGHT = 0.6
 # Below this blank probability a cell read as blank holds a digit in a font
 # the CNN is unsure of; across the labeled grids every such cell was a digit.
 _INKED_BLANK_PROB = 0.05
@@ -59,15 +61,25 @@ class Recognition:
 
 
 def prepare_grid_for_ocr(grid_img: np.ndarray) -> np.ndarray:
-    """Binarize a warped grid against local lighting; returns BGR for cell extraction."""
+    """Binarize a warped grid against local lighting; returns BGR for cell extraction.
+
+    A dark grid is inverted only if that leaves less ink: a dim photo of a
+    light page is dark too, but inverted, its empty cells turn into ink.
+    """
     gray = cv2.cvtColor(grid_img, cv2.COLOR_BGR2GRAY)
+    binary = _binarize(gray)
     if np.mean(gray) <= 128:
-        gray = cv2.bitwise_not(gray)
+        inverted = _binarize(cv2.bitwise_not(gray))
+        if cv2.countNonZero(inverted) > cv2.countNonZero(binary):
+            binary = inverted
+    return cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
+
+
+def _binarize(gray: np.ndarray) -> np.ndarray:
     blurred = cv2.GaussianBlur(gray, (3, 3), 0)
-    binary = cv2.adaptiveThreshold(
+    return cv2.adaptiveThreshold(
         blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 8,
     )
-    return cv2.cvtColor(binary, cv2.COLOR_GRAY2BGR)
 
 
 def read_grid(reader: CnnDigitReader, warped: np.ndarray, size: int = 9) -> tuple[Grid, dict[str, Any]]:
@@ -88,7 +100,10 @@ def ocr_cells(ocr_grid: np.ndarray, size: int = 9) -> tuple[list[np.ndarray], bo
     heights = _digit_heights(ocr_grid, size)
     if len(heights) < 5:
         return extract_cells(ocr_grid, size=size), False
-    height = float(np.median(heights))
+    # Where most cells hold pencil marks, their height is not the digits': it
+    # zoomed in on the marks until they read as digits.
+    digit = np.median(sorted(heights)[-MIN_PUZZLE_GIVENS:])
+    height = float(np.median([h for h in heights if h >= _PENCIL_MARK_HEIGHT * digit]))
     if height / _CELL >= _SMALL_DIGIT_HEIGHT:
         return extract_cells(ocr_grid, size=size), False
     margin = round((CELL_PX - height / _TRAIN_DIGIT_HEIGHT) / 2)

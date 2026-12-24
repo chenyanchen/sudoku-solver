@@ -143,6 +143,20 @@ def test_ocr_cells_zooms_only_when_digits_are_small():
     assert zoomed and small[0].shape[0] < 48
 
 
+def test_pencil_marks_do_not_count_as_small_digits():
+    import cv2
+
+    from backend.ocr.pipeline import ocr_cells
+
+    img = _grid_with_digits(1.0)
+    for r in range(9):
+        for c in range(9):
+            if (r + c) % 3 != 0:
+                cv2.putText(img, "5", (c * 50 + 20, r * 50 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1)
+    cells, zoomed = ocr_cells(img)
+    assert not zoomed and cells[0].shape[:2] == (48, 48)
+
+
 def test_inked_blanks_are_filled_beyond_the_edit_budget():
     # Four givens in a font the CNN is unsure of: read as blank, but surely not
     # blank. One is misread too (its top candidate is wrong).
