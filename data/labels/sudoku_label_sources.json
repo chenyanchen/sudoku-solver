@@ -253,5 +253,6 @@
   "local/upload-f8718778.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-12; not redistributable, gitignored", "sha256": "f8718778f2297e53b7da5f751152db59050a045f1e16c4634536a00405e19327"},
   "local/upload-d8e0a2d2.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-12; not redistributable, gitignored", "sha256": "d8e0a2d2e94e21051b063e888b163ab5cdf207785d981e0d2ac3a9aaf1eeea58"},
   "local/upload-d65239f2.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-14; not redistributable, gitignored", "sha256": "d65239f2c28163298b242b60d55f1e9a12c4539fa9ae744dd49524d480233392"},
-  "local/upload-ab2c0ac0.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-17; not redistributable, gitignored", "sha256": "ab2c0ac0fe58c34388c827db1e88acf7f4e2a091cce39dc2763f407bc57ffa9a"}
+  "local/upload-ab2c0ac0.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-17; not redistributable, gitignored", "sha256": "ab2c0ac0fe58c34388c827db1e88acf7f4e2a091cce39dc2763f407bc57ffa9a"},
+  "local/upload-c8c7a265.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-10; not redistributable, gitignored", "sha256": "c8c7a26560a947bfba485e3bea04dfbaea81822e0480d7e24fa1b82f0b4e43fb"}
 }
