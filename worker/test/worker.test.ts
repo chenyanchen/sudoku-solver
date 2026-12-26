@@ -37,10 +37,6 @@ function makeTestEnv(extra: Partial<Env> = {}): { env: Env; bucket: Map<string, 
 
   const store = new Map<string, Uint8Array>();
   const r2: R2Like = {
-    async head(key: string) {
-      const data = store.get(key);
-      return data ? { size: data.byteLength } : null;
-    },
     async put(key: string, value: ArrayBuffer | Uint8Array) {
       store.set(key, value instanceof Uint8Array ? new Uint8Array(value) : new Uint8Array(value));
     },
@@ -77,6 +73,14 @@ function makeReadingRequest(bytes: Uint8Array, metadata: Record<string, unknown>
   });
 }
 
+/** The stats counted now, not the cached ones. */
+async function freshStats(env: Env, db: DatabaseSync): Promise<{ solved: number; total: number; percentage: number }> {
+  db.exec('DELETE FROM stats_cache');
+  return (await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as {
+    solved: number; total: number; percentage: number;
+  };
+}
+
 function gridWithGivens(count: number): number[][] {
   return Array.from({ length: 9 }, (_, r) =>
     Array.from({ length: 9 }, (_, c) => (r * 9 + c < count ? 1 : 0)),
@@ -84,7 +88,7 @@ function gridWithGivens(count: number): number[][] {
 }
 
 test('readings deduplicate images in R2 and stats count each image by its latest outcome', async () => {
-  const { env, bucket } = makeTestEnv();
+  const { env, bucket, db } = makeTestEnv();
 
   // 1. Image A: unsolvable then unique -> counts as solved, stored once in R2.
   let resp = await worker.fetch(makeReadingRequest(JPG, { detector: 'opencv', status: 'unsolvable', grid: EMPTY_GRID, latency_ms: 42 }), env);
@@ -103,10 +107,7 @@ test('readings deduplicate images in R2 and stats count each image by its latest
   const imgC = new Uint8Array([0xff, 0xd8, 0xff, 9, 9, 9]);
   await worker.fetch(makeReadingRequest(imgC, { detector: 'opencv', status: 'ambiguous', grid: gridWithGivens(16), latency_ms: 50 }), env);
 
-  const stats1 = (await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as {
-    solved: number; total: number; percentage: number;
-  };
-  assert.deepEqual(stats1, { solved: 2, total: 3, percentage: 66.7 });
+  assert.deepEqual(await freshStats(env, db), { solved: 2, total: 3, percentage: 66.7 });
 
   // 4. Unchanged feedback keeps A solved; changed feedback marks A unsolved.
   let fb = await worker.fetch(new Request('https://api.test/api/v1/sudoku:feedback', {
@@ -115,7 +116,7 @@ test('readings deduplicate images in R2 and stats count each image by its latest
     body: JSON.stringify({ token: tokenA, grid: { cells: EMPTY_GRID } }),
   }), env);
   assert.equal(fb.status, 200);
-  assert.equal(((await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as { solved: number }).solved, 2);
+  assert.equal((await freshStats(env, db)).solved, 2);
 
   const fixed = EMPTY_GRID.map((row) => row.slice());
   fixed[0][0] = 5;
@@ -125,7 +126,7 @@ test('readings deduplicate images in R2 and stats count each image by its latest
     body: JSON.stringify({ token: tokenA, grid: { cells: fixed } }),
   }), env);
   assert.equal(fb.status, 200);
-  assert.equal(((await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as { solved: number }).solved, 1);
+  assert.equal((await freshStats(env, db)).solved, 1);
 
   // Unknown token returns 404.
   const missing = await worker.fetch(new Request('https://api.test/api/v1/sudoku:feedback', {
@@ -168,6 +169,64 @@ test('admin rescores require bearer token and override older readings in stats',
   const image = await worker.fetch(new Request(`https://api.test/api/v1/admin/${keys[0]}`, admin), env);
   assert.deepEqual(new Uint8Array(await image.arrayBuffer()), JPG);
   assert.equal((await worker.fetch(new Request('https://api.test/api/v1/admin/uploads/../x', admin), env)).status, 404);
+});
+
+test('images over the daily or the total budget are not kept, but their readings are recorded', async () => {
+  const image = (n: number) => new Uint8Array([0xff, 0xd8, 0xff, n, 0, 0, 0, 0, 0, 0]); // 10 bytes
+  const kept = (db: DatabaseSync) => db.prepare('SELECT image_kept FROM readings ORDER BY id').all().map((r) => r.image_kept);
+  const upload = async (env: Env, n: number) =>
+    assert.equal((await worker.fetch(makeReadingRequest(image(n), { status: null }), env)).status, 200);
+
+  // A day takes two; an image already kept costs nothing.
+  const daily = makeTestEnv({ MAX_DAILY_KEPT_BYTES: '20', MAX_KEPT_BYTES: '1000' });
+  for (const n of [1, 1, 2, 3, 1]) await upload(daily.env, n);
+  assert.deepEqual(kept(daily.db), [1, 1, 1, 0, 1]);
+  assert.equal(daily.bucket.size, 2);
+  // The next day has its own budget, and takes the refused image.
+  daily.db.exec("UPDATE readings SET created_at = '2026-01-01T00:00:00+00:00'");
+  await upload(daily.env, 3);
+  assert.equal(daily.bucket.size, 3);
+
+  // The total counts every day.
+  const total = makeTestEnv({ MAX_DAILY_KEPT_BYTES: '1000', MAX_KEPT_BYTES: '20' });
+  for (const n of [1, 2]) await upload(total.env, n);
+  total.db.exec("UPDATE readings SET created_at = '2026-01-01T00:00:00+00:00'");
+  await upload(total.env, 3);
+  assert.deepEqual(kept(total.db), [1, 1, 0]);
+
+  // Uploads at once cannot overrun it.
+  const burst = makeTestEnv({ MAX_DAILY_KEPT_BYTES: '20', MAX_KEPT_BYTES: '1000' });
+  await Promise.all([1, 2, 3, 4, 5].map((n) => upload(burst.env, n)));
+  assert.equal(burst.bucket.size, 2);
+});
+
+test('an image R2 fails to take is recorded as not kept and frees its budget', async () => {
+  const { env, bucket, db } = makeTestEnv({ MAX_DAILY_KEPT_BYTES: '8', MAX_KEPT_BYTES: '8' });
+  const put = env.BUCKET!.put;
+  env.BUCKET!.put = async () => { throw new Error('R2 down'); };
+  assert.equal((await worker.fetch(makeReadingRequest(JPG, { status: null }), env)).status, 200);
+  assert.equal(db.prepare('SELECT image_kept FROM readings').get()!.image_kept, 0);
+  env.BUCKET!.put = put;
+  await worker.fetch(makeReadingRequest(JPG, { status: null }), env);
+  assert.equal(bucket.size, 1);
+});
+
+test('stats are counted once per 10 minutes, and again after a rescore', async () => {
+  const { env, db } = makeTestEnv({ ADMIN_TOKEN: 'secret-token' });
+  const total = async () =>
+    ((await (await worker.fetch(new Request('https://api.test/api/v1/stats'), env)).json()) as { total: number }).total;
+  assert.equal(await total(), 0);
+  await worker.fetch(makeReadingRequest(JPG, { status: null }), env);
+  assert.equal(await total(), 0);
+  db.exec('UPDATE stats_cache SET counted_at = counted_at - 601');
+  assert.equal(await total(), 1);
+  await worker.fetch(makeReadingRequest(PNG, { status: null }), env);
+  await worker.fetch(new Request('https://api.test/api/v1/admin/rescores', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer secret-token' },
+    body: JSON.stringify({ version: 'r2', items: [] }),
+  }), env);
+  assert.equal(await total(), 2);
 });
 
 test('sudoku:solve endpoint validates, solves, and reports invalid/no_solution', async () => {

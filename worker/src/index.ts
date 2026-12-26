@@ -6,6 +6,7 @@ import {
   addCorrection,
   addReading,
   addRescore,
+  clearStatsCache,
   detectImageType,
   getStats,
   type D1Like,
@@ -17,6 +18,8 @@ export interface Env {
   BUCKET?: R2Like;
   ALLOWED_ORIGINS?: string;
   MAX_UPLOAD_BYTES?: string;
+  MAX_DAILY_KEPT_BYTES?: string;
+  MAX_KEPT_BYTES?: string;
   ADMIN_TOKEN?: string;
 }
 
@@ -157,7 +160,11 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
     : 0;
   const ocrModel = typeof meta.ocr_model === 'string' ? meta.ocr_model.slice(0, 64) : null;
 
-  const saved = await addReading(env.DB, env.BUCKET, {
+  const budget = {
+    dailyBytes: Number(env.MAX_DAILY_KEPT_BYTES ?? 200e6),
+    totalBytes: Number(env.MAX_KEPT_BYTES ?? 3e9),
+  };
+  const saved = await addReading(env.DB, env.BUCKET, budget, {
     image: bytes,
     width,
     height,
@@ -252,6 +259,7 @@ async function handleAdminRescores(request: Request, env: Env, cors: Record<stri
     });
     if (ok) stored++;
   }
+  await clearStatsCache(env.DB);
   return json({ stored, total: body.items.length }, 200, cors);
 }
 

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS readings (
     image_kept INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS readings_image ON readings (image_sha256);
+CREATE INDEX IF NOT EXISTS readings_created ON readings (created_at);
 
 CREATE TABLE IF NOT EXISTS corrections (
     id INTEGER PRIMARY KEY,
@@ -38,3 +39,12 @@ CREATE TABLE IF NOT EXISTS rescores (
     ocr_model TEXT
 );
 CREATE INDEX IF NOT EXISTS rescores_image ON rescores (image_sha256);
+
+-- The one row of the public stats, counted again when it is 10 minutes old.
+CREATE TABLE IF NOT EXISTS stats_cache (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    counted_at INTEGER NOT NULL,
+    solved INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    percentage REAL NOT NULL
+);
