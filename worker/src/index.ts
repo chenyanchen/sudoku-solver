@@ -9,6 +9,7 @@ import {
   clearStatsCache,
   detectImageType,
   getStats,
+  removeArchived,
   type D1Like,
   type R2Like,
 } from './records.ts';
@@ -212,11 +213,12 @@ function adminRefusal(request: Request, env: Env, cors: Record<string, string>):
   return null;
 }
 
-/** Every upload's key, or one upload's bytes: the images a rescore reads. */
-async function handleAdminUploads(pathname: string, env: Env, cors: Record<string, string>): Promise<Response> {
+/** The uploads in R2: list their keys, read one, or delete one that the data
+ * lake has (scripts/archive_uploads.py). */
+async function handleAdminUploads(method: string, pathname: string, env: Env, cors: Record<string, string>): Promise<Response> {
   if (!env.BUCKET) return json({ detail: 'No bucket' }, 503, cors);
   const name = pathname.slice('/api/v1/admin/uploads'.length);
-  if (!name) {
+  if (!name && method === 'GET') {
     const keys: string[] = [];
     let cursor: string | undefined;
     do {
@@ -226,7 +228,12 @@ async function handleAdminUploads(pathname: string, env: Env, cors: Record<strin
     } while (cursor);
     return json({ keys }, 200, cors);
   }
-  const object = /^\/[0-9a-f]{64}\.[a-z]+$/.test(name) ? await env.BUCKET.get(`uploads${name}`) : null;
+  if (!/^\/[0-9a-f]{64}\.[a-z]+$/.test(name)) return json({ detail: 'Not found' }, 404, cors);
+  if (method === 'DELETE') {
+    await removeArchived(env.DB, env.BUCKET, `uploads${name}`);
+    return json({ deleted: true }, 200, cors);
+  }
+  const object = await env.BUCKET.get(`uploads${name}`);
   if (!object) return json({ detail: 'Not found' }, 404, cors);
   return new Response(object.body, { headers: { 'Content-Type': 'application/octet-stream', ...cors } });
 }
@@ -296,8 +303,8 @@ export default {
       if (request.method === 'POST' && pathname === '/api/v1/admin/rescores') {
         return handleAdminRescores(request, env, cors);
       }
-      if (request.method === 'GET' && pathname.startsWith('/api/v1/admin/uploads')) {
-        return handleAdminUploads(pathname, env, cors);
+      if ((request.method === 'GET' || request.method === 'DELETE') && pathname.startsWith('/api/v1/admin/uploads')) {
+        return handleAdminUploads(request.method, pathname, env, cors);
       }
     }
 

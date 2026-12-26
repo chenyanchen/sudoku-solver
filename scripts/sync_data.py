@@ -1,10 +1,10 @@
-"""Sync dataset images and assets with a Cloudflare R2 (S3-compatible) data lake.
+"""Sync dataset images and assets with the data lake, a private Hugging Face dataset.
 
-Zero third-party dependencies (stdlib AWS SigV4 + urllib) so it runs identically
-on macOS, CI, and Google Colab.
+Hugging Face, not R2, because R2's 10 GB free tier is shared with the site: R2
+only holds new uploads until scripts/archive_uploads.py moves them here.
 
-Bucket layout (4 isolated prefixes):
-    uploads/<sha256>.<ext>     Online uploads written by the Cloudflare Worker
+Layout (4 isolated prefixes) of <token's user>/sudoku-solver-data:
+    uploads/<sha256>.<ext>     Online uploads, as uploaded (scripts/archive_uploads.py)
                                <-> data/production/images/
     datasets/train/<relpath>   Training images referenced by sudoku_labels.json
                                and sudoku16_labels.json (including local/*)
@@ -12,257 +12,98 @@ Bucket layout (4 isolated prefixes):
     datasets/testset/<relpath> Independent test set referenced by
                                data/testset/labels.json (strictly isolated)
                                <-> data/testset/
-    assets/<relpath>           Font packs, archived mlruns, checkpoints
-                               <-> data/assets/
+    assets/<dir>.tar           One directory of synthetic data, fonts or archived
+                               runs. One file, because a free account may make
+                               5,000 downloads per 5 minutes.
+                               <-> data/assets/<dir>/
 
-Environment variables:
-    R2_ACCOUNT_ID          Cloudflare account ID (derives R2_ENDPOINT)
-    R2_ENDPOINT            Optional override, e.g. https://<id>.r2.cloudflarestorage.com
-    R2_BUCKET              Target bucket name (or pass --bucket)
-    R2_ACCESS_KEY_ID       R2 S3 API access key ID
-    R2_SECRET_ACCESS_KEY   R2 S3 API secret access key
+Needs huggingface_hub (the `data` extra) and HF_TOKEN from the environment, else
+from the macOS keychain:
+    security add-generic-password -s sudoku-solver-hf -a HF_TOKEN -w
 
 Usage:
-    python scripts/sync_data.py status --split train
-    python scripts/sync_data.py push --split train --dry-run
-    python scripts/sync_data.py pull --split train
-    python scripts/sync_data.py pull --split uploads
-    python scripts/sync_data.py pull --split assets/synth_corner_v3
+    uv run --extra data python scripts/sync_data.py status --split train
+    uv run --extra data python scripts/sync_data.py push --split train --dry-run
+    uv run --extra data python scripts/sync_data.py pull --split uploads
+    uv run --extra data python scripts/sync_data.py pull --split assets/synth_corner_v3
 """
 
 from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import datetime as dt
 import hashlib
-import hmac
+import io
 import json
-import mimetypes
 import os
-import random
+import subprocess
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+import tarfile
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SPLITS = ("train", "testset", "uploads", "assets")
+SPLITS = ("train", "testset", "uploads")
+REPO_NAME = "sudoku-solver-data"
+KEYCHAIN_SERVICE = "sudoku-solver-hf"
+COMMIT_FILES = 500
 
 
-@dataclass(frozen=True)
-class R2Config:
-    endpoint: str
-    bucket: str
-    access_key_id: str
-    secret_access_key: str
-    region: str = "auto"
-
-    @classmethod
-    def from_env(cls, bucket_override: str | None = None) -> R2Config:
-        endpoint = os.getenv("R2_ENDPOINT", "").rstrip("/")
-        if not endpoint:
-            account_id = os.getenv("R2_ACCOUNT_ID", "").strip()
-            if account_id:
-                endpoint = f"https://{account_id}.r2.cloudflarestorage.com"
-        bucket = (bucket_override or os.getenv("R2_BUCKET", "")).strip()
-        access_key = os.getenv("R2_ACCESS_KEY_ID", "").strip()
-        secret_key = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
-        missing = [
-            name
-            for name, val in (
-                ("R2_ENDPOINT or R2_ACCOUNT_ID", endpoint),
-                ("R2_BUCKET (or --bucket)", bucket),
-                ("R2_ACCESS_KEY_ID", access_key),
-                ("R2_SECRET_ACCESS_KEY", secret_key),
-            )
-            if not val
-        ]
-        if missing:
-            raise SystemExit(f"Missing R2 configuration: {', '.join(missing)}")
-        return cls(endpoint=endpoint, bucket=bucket, access_key_id=access_key, secret_access_key=secret_key)
-
-
-def _rfc3986_quote(value: str, safe: str = "") -> str:
-    return urllib.parse.quote(value, safe=safe)
-
-
-def _sign(key: bytes, msg: str) -> bytes:
-    return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
-
-
-def _signing_key(secret_key: str, date_stamp: str, region: str, service: str = "s3") -> bytes:
-    k_date = _sign(("AWS4" + secret_key).encode("utf-8"), date_stamp)
-    k_region = _sign(k_date, region)
-    k_service = _sign(k_region, service)
-    return _sign(k_service, "aws4_request")
-
-
-_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
-
-
-class R2Client:
-    """Minimal S3-compatible client using AWS Signature Version 4."""
-
-    def __init__(self, config: R2Config, timeout: float = 60.0, max_retries: int = 5, retry_backoff: float = 0.5):
-        self.config = config
-        self.timeout = timeout
-        self.max_retries = max_retries
-        self.retry_backoff = retry_backoff
-        parsed = urllib.parse.urlsplit(config.endpoint)
-        self._scheme = parsed.scheme
-        self._host = parsed.netloc
-        self._base_path = parsed.path.rstrip("/")
-
-    def _request_once(
-        self,
-        method: str,
-        key: str = "",
-        query: dict[str, str] | None = None,
-        body: bytes = b"",
-        content_type: str | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
-        now = dt.datetime.now(dt.timezone.utc)
-        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
-        date_stamp = now.strftime("%Y%m%d")
-
-        raw_path = f"{self._base_path}/{self.config.bucket}"
-        if key:
-            raw_path += "/" + _rfc3986_quote(key.lstrip("/"), safe="/")
-        canonical_uri = raw_path if raw_path.startswith("/") else "/" + raw_path
-
-        query_items = sorted((k, v) for k, v in (query or {}).items())
-        canonical_querystring = "&".join(
-            f"{_rfc3986_quote(k)}={_rfc3986_quote(v)}" for k, v in query_items
+def hf_token() -> str:
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if not token and sys.platform == "darwin":
+        proc = subprocess.run(
+            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", "HF_TOKEN", "-w"],
+            capture_output=True, text=True,
         )
-
-        payload_hash = hashlib.sha256(body).hexdigest()
-        headers: dict[str, str] = {
-            "host": self._host,
-            "x-amz-content-sha256": payload_hash,
-            "x-amz-date": amz_date,
-        }
-        if content_type:
-            headers["content-type"] = content_type
-
-        signed_header_names = sorted(headers)
-        canonical_headers = "".join(f"{k}:{headers[k].strip()}\n" for k in signed_header_names)
-        signed_headers = ";".join(signed_header_names)
-
-        canonical_request = "\n".join(
-            [method, canonical_uri, canonical_querystring, canonical_headers, signed_headers, payload_hash]
+        token = proc.stdout.strip() if proc.returncode == 0 else ""
+    if not token:
+        raise SystemExit(
+            "HF_TOKEN is not set and not in the keychain; add it with:\n"
+            f"  security add-generic-password -s {KEYCHAIN_SERVICE} -a HF_TOKEN -w"
         )
-        credential_scope = f"{date_stamp}/{self.config.region}/s3/aws4_request"
-        string_to_sign = "\n".join(
-            [
-                "AWS4-HMAC-SHA256",
-                amz_date,
-                credential_scope,
-                hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-            ]
-        )
-        signature = hmac.new(
-            _signing_key(self.config.secret_access_key, date_stamp, self.config.region),
-            string_to_sign.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-
-        auth_header = (
-            f"AWS4-HMAC-SHA256 Credential={self.config.access_key_id}/{credential_scope}, "
-            f"SignedHeaders={signed_headers}, Signature={signature}"
-        )
-
-        url = f"{self._scheme}://{self._host}{canonical_uri}"
-        if canonical_querystring:
-            url += "?" + canonical_querystring
-
-        req_headers = {
-            "Authorization": auth_header,
-            "x-amz-content-sha256": payload_hash,
-            "x-amz-date": amz_date,
-        }
-        if content_type:
-            req_headers["Content-Type"] = content_type
-
-        req = urllib.request.Request(url, data=body if method in ("PUT", "POST") else None, headers=req_headers, method=method)
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            return resp.status, resp_headers, resp.read()
-
-    def _request(
-        self,
-        method: str,
-        key: str = "",
-        query: dict[str, str] | None = None,
-        body: bytes = b"",
-        content_type: str | None = None,
-    ) -> tuple[int, dict[str, str], bytes]:
-        for attempt in range(self.max_retries + 1):
-            try:
-                return self._request_once(method, key=key, query=query, body=body, content_type=content_type)
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")
-                if exc.code in _RETRYABLE_STATUS and attempt < self.max_retries:
-                    time.sleep(self.retry_backoff * (2 ** attempt) + random.uniform(0, 0.25))
-                    continue
-                raise RuntimeError(f"R2 {method} {key or '/'} failed ({exc.code}): {detail[:400]}") from exc
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-                if attempt < self.max_retries:
-                    time.sleep(self.retry_backoff * (2 ** attempt) + random.uniform(0, 0.25))
-                    continue
-                raise RuntimeError(f"R2 {method} {key or '/'} failed: {exc}") from exc
-        raise AssertionError("unreachable")
-
-    def list_objects(self, prefix: str) -> dict[str, tuple[str, int]]:
-        """Return {key: (etag_without_quotes, size_bytes)} under `prefix`."""
-        objects: dict[str, tuple[str, int]] = {}
-        token: str | None = None
-        while True:
-            query = {"list-type": "2", "prefix": prefix}
-            if token:
-                query["continuation-token"] = token
-            _, _, xml_bytes = self._request("GET", query=query)
-            root = ET.fromstring(xml_bytes)
-            ns = ""
-            if root.tag.startswith("{"):
-                ns = root.tag[: root.tag.index("}") + 1]
-            for item in root.findall(f"{ns}Contents"):
-                k_el = item.find(f"{ns}Key")
-                e_el = item.find(f"{ns}ETag")
-                s_el = item.find(f"{ns}Size")
-                if k_el is not None and k_el.text:
-                    etag = (e_el.text or "").strip('"') if e_el is not None else ""
-                    size = int(s_el.text) if (s_el is not None and s_el.text) else 0
-                    objects[k_el.text] = (etag, size)
-            trunc = root.find(f"{ns}IsTruncated")
-            if trunc is None or (trunc.text or "").lower() != "true":
-                break
-            next_el = root.find(f"{ns}NextContinuationToken")
-            if next_el is None or not next_el.text:
-                break
-            token = next_el.text
-        return objects
-
-    def get_object(self, key: str) -> bytes:
-        _, _, data = self._request("GET", key=key)
-        return data
-
-    def put_object(self, key: str, data: bytes, content_type: str | None = None) -> str:
-        ctype = content_type or mimetypes.guess_type(key)[0] or "application/octet-stream"
-        _, headers, _ = self._request("PUT", key=key, body=data, content_type=ctype)
-        return headers.get("etag", "").strip('"')
+    return token
 
 
-def _md5_file(path: Path) -> str:
-    h = hashlib.md5()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+class Lake:
+    """The dataset repo: list, download and upload files by key."""
+
+    def __init__(self, token: str):
+        # Read on import. Its default, 10 seconds, is less than a commit of large files takes.
+        os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+        from huggingface_hub import HfApi
+
+        self.api = HfApi(token=token)
+        self.repo = f"{self.api.whoami()['name']}/{REPO_NAME}"
+
+    def files(self, prefix: str) -> dict[str, tuple[str, int]]:
+        """{key: (hash, size)} under `prefix`: SHA-256 of LFS files, else the git blob id."""
+        from huggingface_hub.errors import EntryNotFoundError
+
+        try:
+            tree = list(self.api.list_repo_tree(
+                self.repo, path_in_repo=prefix.rstrip("/"), recursive=True, repo_type="dataset"))
+        except EntryNotFoundError:
+            return {}
+        return {f.path: (f.lfs.sha256 if f.lfs else f.blob_id, f.size) for f in tree if hasattr(f, "size")}
+
+    def download(self, key: str, dest: Path) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".sync-") as tmp:
+            path = self.api.hf_hub_download(self.repo, key, repo_type="dataset", local_dir=tmp)
+            os.replace(path, dest)
+
+    def upload(self, files: dict[str, Path], message: str) -> None:
+        from huggingface_hub import CommitOperationAdd
+
+        # The dataset holds visitors' photos: never write to it if it has become public.
+        if not self.api.dataset_info(self.repo).private:
+            raise SystemExit(f"{REPO_NAME} is not private; nothing uploaded")
+        items = sorted(files.items())
+        for i in range(0, len(items), COMMIT_FILES):
+            batch = [CommitOperationAdd(path_in_repo=key, path_or_fileobj=str(path))
+                     for key, path in items[i : i + COMMIT_FILES]]
+            self.api.create_commit(self.repo, batch, commit_message=message, repo_type="dataset")
 
 
 def _label_keys(path: Path) -> list[str]:
@@ -272,11 +113,11 @@ def _label_keys(path: Path) -> list[str]:
 
 
 def resolve_split(split: str, repo_root: Path = REPO_ROOT) -> tuple[str, Path, list[str] | None]:
-    """Return (r2_prefix, local_root, manifest_relpaths_or_None).
+    """Return (key prefix, local_root, manifest_relpaths_or_None).
 
     For `train` and `testset`, the manifest comes strictly from the Git-tracked
     labels JSONs, enforcing zero overlap between training and test sets.
-    For `uploads` and `assets`, every file under the directory/prefix is synced.
+    For `uploads`, every file under the directory/prefix is synced.
     """
     data_dir = repo_root / "data"
     if split == "train":
@@ -294,9 +135,16 @@ def resolve_split(split: str, repo_root: Path = REPO_ROOT) -> tuple[str, Path, l
         return "datasets/testset/", data_dir / "testset", test_keys
     if split == "uploads":
         return "uploads/", data_dir / "production" / "images", None
-    if split == "assets" or (split.startswith("assets/") and ".." not in split):
-        return f"{split}/", data_dir / split, None
     raise ValueError(f"Unknown split: {split!r}")
+
+
+def asset_dir(split: str, repo_root: Path = REPO_ROOT) -> Path | None:
+    """The directory of an `assets/<dir>` split; None for the other splits."""
+    if not split.startswith("assets/"):
+        return None
+    if ".." in split or not split.removeprefix("assets/").strip("/"):
+        raise ValueError(f"Unknown split: {split!r}")
+    return repo_root / "data" / split
 
 
 def _local_files(local_root: Path, manifest: list[str] | None) -> dict[str, Path]:
@@ -311,138 +159,121 @@ def _local_files(local_root: Path, manifest: list[str] | None) -> dict[str, Path
     }
 
 
-def _needs_sync(local_path: Path, remote_entry: tuple[str, int] | None) -> bool:
-    if remote_entry is None:
-        return True
-    etag, remote_size = remote_entry
-    if not local_path.is_file():
-        return True
-    if local_path.stat().st_size != remote_size:
-        return True
-    if etag and "-" not in etag:
-        return _md5_file(local_path) != etag
-    return False
+def _same(path: Path, remote: tuple[str, int] | None) -> bool:
+    if remote is None or not path.is_file() or path.stat().st_size != remote[1]:
+        return False
+    data = path.read_bytes()
+    if len(remote[0]) == 64:
+        return hashlib.sha256(data).hexdigest() == remote[0]
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == remote[0]
 
 
-def sync_push(
-    client: R2Client,
-    split: str,
-    repo_root: Path = REPO_ROOT,
-    dry_run: bool = False,
-    workers: int = 8,
-) -> dict[str, int]:
+def pack(directory: Path, tar_path: Path) -> None:
+    """The directory as a tar with the same bytes for the same files."""
+    with tarfile.open(tar_path, "w", format=tarfile.PAX_FORMAT) as tar:
+        for rel, path in _local_files(directory, None).items():
+            info = tarfile.TarInfo(rel)
+            data = path.read_bytes()
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+
+
+def _sync_asset(lake: Lake, action: str, directory: Path, split: str, dry_run: bool) -> dict[str, int]:
+    key = f"{split.rstrip('/')}.tar"
+    remote = lake.files(key.rsplit("/", 1)[0]).get(key)
+    with tempfile.TemporaryDirectory() as tmp:
+        tar_path = Path(tmp) / "asset.tar"
+        local = _local_files(directory, None)
+        if local:
+            pack(directory, tar_path)
+        same = _same(tar_path, remote)
+        result = {"local": len(local), "remote": int(remote is not None), "same": int(same)}
+        if action == "status" or dry_run or same:
+            return result
+        if action == "push":
+            if not local:
+                raise SystemExit(f"{directory} has no files")
+            lake.upload({key: tar_path}, f"push {split}")
+        else:
+            if remote is None:
+                raise SystemExit(f"{key} is not in the data lake")
+            lake.download(key, tar_path)
+            directory.mkdir(parents=True, exist_ok=True)
+            with tarfile.open(tar_path) as tar:
+                tar.extractall(directory, filter="data")
+        return {**result, "same": 1}
+
+
+def sync_push(lake: Lake, split: str, repo_root: Path = REPO_ROOT, dry_run: bool = False) -> dict[str, int]:
+    if directory := asset_dir(split, repo_root):
+        return _sync_asset(lake, "push", directory, split, dry_run)
     prefix, local_root, manifest = resolve_split(split, repo_root)
     files = _local_files(local_root, manifest)
-    remote = client.list_objects(prefix)
-    missing_local = len(manifest) - len(files) if manifest is not None else 0
-
-    to_upload: list[tuple[str, Path]] = []
-    skipped = 0
-    for rel, path in files.items():
-        key = prefix + rel
-        if _needs_sync(path, remote.get(key)):
-            to_upload.append((key, path))
-        else:
-            skipped += 1
-
-    if not dry_run and to_upload:
-        def _upload(item: tuple[str, Path]) -> str:
-            key, path = item
-            client.put_object(key, path.read_bytes())
-            return key
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            for _ in pool.map(_upload, to_upload):
-                pass
-
+    remote = lake.files(prefix)
+    changed = {prefix + rel: path for rel, path in files.items() if not _same(path, remote.get(prefix + rel))}
+    if changed and not dry_run:
+        lake.upload(changed, f"push {split}")
     return {
-        "uploaded": len(to_upload),
-        "skipped": skipped,
-        "missing_local": missing_local,
-        "remote_total": len(remote) + (len(to_upload) if not dry_run else 0),
+        "uploaded": len(changed),
+        "skipped": len(files) - len(changed),
+        "missing_local": len(manifest) - len(files) if manifest is not None else 0,
+        "remote_total": len(remote.keys() | (set() if dry_run else changed.keys())),
     }
 
 
 def sync_pull(
-    client: R2Client,
-    split: str,
-    repo_root: Path = REPO_ROOT,
-    dry_run: bool = False,
-    workers: int = 8,
+    lake: Lake, split: str, repo_root: Path = REPO_ROOT, dry_run: bool = False, workers: int = 8,
 ) -> dict[str, int]:
+    if directory := asset_dir(split, repo_root):
+        return _sync_asset(lake, "pull", directory, split, dry_run)
     prefix, local_root, manifest = resolve_split(split, repo_root)
-    remote = client.list_objects(prefix)
-
-    if manifest is not None:
-        targets = [rel for rel in manifest if (prefix + rel) in remote]
-        missing_remote = len(manifest) - len(targets)
-    else:
-        targets = sorted(k[len(prefix):] for k in remote if k.startswith(prefix) and len(k) > len(prefix))
-        missing_remote = 0
-
-    to_download: list[tuple[str, Path]] = []
-    skipped = 0
-    for rel in targets:
-        key = prefix + rel
-        dest = local_root / rel
-        if _needs_sync(dest, remote.get(key)):
-            to_download.append((key, dest))
-        else:
-            skipped += 1
-
-    if not dry_run and to_download:
-        def _download(item: tuple[str, Path]) -> str:
-            key, dest = item
-            data = client.get_object(key)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(dest.suffix + ".part")
-            tmp.write_bytes(data)
-            tmp.replace(dest)
-            return key
-
+    remote = lake.files(prefix)
+    wanted = manifest if manifest is not None else [key.removeprefix(prefix) for key in remote]
+    targets = [rel for rel in wanted if prefix + rel in remote]
+    changed = [rel for rel in targets if not _same(local_root / rel, remote[prefix + rel])]
+    if not dry_run:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-            for _ in pool.map(_download, to_download):
-                pass
-
+            list(pool.map(lambda rel: lake.download(prefix + rel, local_root / rel), changed))
     return {
-        "downloaded": len(to_download),
-        "skipped": skipped,
-        "missing_remote": missing_remote,
+        "downloaded": len(changed),
+        "skipped": len(targets) - len(changed),
+        "missing_remote": len(wanted) - len(targets),
         "remote_total": len(remote),
     }
 
 
-def sync_status(client: R2Client, split: str, repo_root: Path = REPO_ROOT) -> dict[str, int]:
+def sync_status(lake: Lake, split: str, repo_root: Path = REPO_ROOT) -> dict[str, int]:
+    if directory := asset_dir(split, repo_root):
+        return _sync_asset(lake, "status", directory, split, dry_run=True)
     prefix, local_root, manifest = resolve_split(split, repo_root)
     files = _local_files(local_root, manifest)
-    remote = client.list_objects(prefix)
-    local_keys = {prefix + rel for rel in files}
-    remote_keys = set(remote.keys())
+    remote = lake.files(prefix)
+    local = {prefix + rel: path for rel, path in files.items()}
     return {
         "manifest": len(manifest) if manifest is not None else len(files),
-        "local": len(local_keys),
-        "remote": len(remote_keys),
-        "local_only": len(local_keys - remote_keys),
-        "remote_only": len(remote_keys - local_keys),
+        "local": len(local),
+        "remote": len(remote),
+        "local_only": len(local.keys() - remote.keys()),
+        "remote_only": len(remote.keys() - local.keys()),
+        "different": sum(not _same(local[key], remote[key]) for key in local.keys() & remote.keys()),
     }
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sync sudoku-solver datasets with Cloudflare R2.")
+    parser = argparse.ArgumentParser(description="Sync sudoku-solver datasets with the Hugging Face data lake.")
     parser.add_argument("action", choices=("status", "push", "pull"))
     parser.add_argument("--split", required=True, help=f"{', '.join(SPLITS)}, or one directory of assets: assets/<dir>")
-    parser.add_argument("--bucket", default=None, help="Override R2_BUCKET")
     parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=8, help="Downloads at once")
     args = parser.parse_args(argv)
 
-    client = R2Client(R2Config.from_env(args.bucket))
+    lake = Lake(hf_token())
     if args.action == "status":
-        result = sync_status(client, args.split)
+        result = sync_status(lake, args.split)
     elif args.action == "push":
-        result = sync_push(client, args.split, dry_run=args.dry_run, workers=args.workers)
+        result = sync_push(lake, args.split, dry_run=args.dry_run)
     else:
-        result = sync_pull(client, args.split, dry_run=args.dry_run, workers=args.workers)
+        result = sync_pull(lake, args.split, dry_run=args.dry_run, workers=args.workers)
 
     tag = " (dry-run)" if args.dry_run else ""
     print(f"[{args.action}:{args.split}{tag}] " + " ".join(f"{k}={v}" for k, v in result.items()))

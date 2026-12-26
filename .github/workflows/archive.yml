@@ -1,0 +1,22 @@
+# Weekly: the site's new uploads leave R2 (a small free tier, shared with other
+# buckets) for the private Hugging Face dataset. pages.yml does it before a rescore too.
+name: Archive uploads
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --extra data python -m scripts.archive_uploads
+        env:
+          RESCORE_TOKEN: ${{ secrets.RESCORE_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}

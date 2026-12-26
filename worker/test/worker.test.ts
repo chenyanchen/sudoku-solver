@@ -44,6 +44,9 @@ function makeTestEnv(extra: Partial<Env> = {}): { env: Env; bucket: Map<string, 
       const data = store.get(key);
       return data ? { body: new Response(data.slice()).body! } : null;
     },
+    async delete(key: string) {
+      store.delete(key);
+    },
     async list({ prefix }: { prefix: string }) {
       return { objects: [...store.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key })), truncated: false };
     },
@@ -169,6 +172,32 @@ test('admin rescores require bearer token and override older readings in stats',
   const image = await worker.fetch(new Request(`https://api.test/api/v1/admin/${keys[0]}`, admin), env);
   assert.deepEqual(new Uint8Array(await image.arrayBuffer()), JPG);
   assert.equal((await worker.fetch(new Request('https://api.test/api/v1/admin/uploads/../x', admin), env)).status, 404);
+});
+
+test('an archived upload leaves R2 and its budget, and is not stored again', async () => {
+  const { env, bucket, db } = makeTestEnv({ ADMIN_TOKEN: 'secret-token', MAX_KEPT_BYTES: '12', MAX_DAILY_KEPT_BYTES: '16' });
+  const kept = () => db.prepare('SELECT image_kept FROM readings ORDER BY id').all().map((r) => r.image_kept);
+  await worker.fetch(makeReadingRequest(JPG, { status: null }), env);
+  await worker.fetch(makeReadingRequest(PNG, { status: null }), env);
+  assert.deepEqual(kept(), [1, 0]);
+
+  const [key] = bucket.keys();
+  const remove = (headers: Record<string, string>, path = key) =>
+    worker.fetch(new Request(`https://api.test/api/v1/admin/${path}`, { method: 'DELETE', headers }), env);
+  assert.equal((await remove({})).status, 401);
+  assert.equal((await remove({ Authorization: 'Bearer secret-token' }, 'uploads')).status, 404);
+  assert.equal(bucket.size, 1);
+  assert.equal((await remove({ Authorization: 'Bearer secret-token' })).status, 200);
+  assert.equal(bucket.size, 0);
+
+  await worker.fetch(makeReadingRequest(JPG, { status: null }), env);
+  assert.equal(bucket.size, 0);
+  await worker.fetch(makeReadingRequest(PNG, { status: null }), env);
+  assert.equal(bucket.size, 1);
+  assert.deepEqual(kept(), [2, 0, 2, 1]);
+  // The day still counts what was archived.
+  await worker.fetch(makeReadingRequest(new Uint8Array([0xff, 0xd8, 0xff, 7]), { status: null }), env);
+  assert.equal(bucket.size, 1);
 });
 
 test('images over the daily or the total budget are not kept, but their readings are recorded', async () => {

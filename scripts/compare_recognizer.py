@@ -73,7 +73,7 @@ def main() -> int:
     parser.add_argument("--labels", type=Path, default=REPO_ROOT / "data" / "labels" / "sudoku_labels.json")
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--skip-missing", action="store_true",
-                        help="only the labeled images on disk (CI: most live in R2, not in git)")
+                        help="only the labeled images on disk (CI: most are in the data lake, not in git)")
     args = parser.parse_args()
 
     labeled = {path.resolve() for path in labeled_images(args.labels, args.skip_missing)}
