@@ -22,10 +22,16 @@ export interface D1Like {
 }
 
 export interface R2Like {
-  head(key: string): Promise<{ size: number } | null>;
   put(key: string, value: ArrayBuffer | Uint8Array, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
   get(key: string): Promise<{ body: ReadableStream } | null>;
   list(options: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
+}
+
+/** How many bytes of new images R2 takes: a day, and in all. The endpoint is
+ * public and R2 has no spending limit, so this is what keeps it in the free tier. */
+export interface UploadBudget {
+  dailyBytes: number;
+  totalBytes: number;
 }
 
 export interface ReadingInput {
@@ -95,35 +101,41 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00');
 }
 
+/** Bytes of the distinct images kept in R2 since a time (?n). */
+const keptBytesSince = (n: number): string => `(SELECT COALESCE(SUM(bytes), 0) FROM (`
+  + `SELECT MAX(image_bytes) AS bytes FROM readings WHERE image_kept = 1 AND created_at >= ?${n} GROUP BY image_sha256))`;
+
+/** Record a reading and keep its image, unless the image is over the budget:
+ * the reading is then recorded without it (image_kept = 0). */
 export async function addReading(
   db: D1Like,
   bucket: R2Like | undefined,
+  budget: UploadBudget,
   input: ReadingInput,
 ): Promise<{ token: string; imageSha256: string; imageKept: boolean }> {
   const sha = await sha256Hex(input.image);
   const token = randomToken();
-  const { ext, mime } = detectImageType(input.image);
+  const now = nowIso();
+  const bytes = input.image.byteLength;
 
-  let kept = false;
-  if (bucket && input.image.byteLength > 0) {
-    const key = `uploads/${sha}${ext}`;
-    const existing = await bucket.head(key);
-    if (!existing) {
-      await bucket.put(key, input.image, { httpMetadata: { contentType: mime } });
-    }
-    kept = true;
-  }
-
-  await db
+  const known = await db
+    .prepare('SELECT 1 AS kept FROM readings WHERE image_sha256 = ? AND image_kept = 1 LIMIT 1')
+    .bind(sha)
+    .first();
+  const isNew = !known && bucket !== undefined && bytes > 0;
+  // One statement checks the budget and claims the bytes, so concurrent uploads cannot overrun it.
+  const row = await db
     .prepare(
       'INSERT INTO readings (token, created_at, image_sha256, image_bytes, width, height, detector,'
-      + ' status, grid, latency_ms, ocr_model, image_kept) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      + ' status, grid, latency_ms, ocr_model, image_kept) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,'
+      + ` CASE WHEN ?12 THEN ${keptBytesSince(13)} + ?4 <= ?14 AND ${keptBytesSince(15)} + ?4 <= ?16 ELSE ?17 END)`
+      + ' RETURNING image_kept',
     )
     .bind(
       token,
-      nowIso(),
+      now,
       sha,
-      input.image.byteLength,
+      bytes,
       input.width,
       input.height,
       input.detector,
@@ -131,10 +143,26 @@ export async function addReading(
       input.grid ? JSON.stringify(input.grid) : null,
       input.latencyMs,
       input.ocrModel,
-      kept ? 1 : 0,
+      isNew ? 1 : 0,
+      now.slice(0, 10),
+      budget.dailyBytes,
+      '',
+      budget.totalBytes,
+      known ? 1 : 0,
     )
-    .run();
+    .first<{ image_kept: number }>();
 
+  let kept = row?.image_kept === 1;
+  if (kept && isNew) {
+    const { ext, mime } = detectImageType(input.image);
+    try {
+      await bucket.put(`uploads/${sha}${ext}`, input.image, { httpMetadata: { contentType: mime } });
+    } catch (error) {
+      console.error('image not kept', error);
+      kept = false;
+      await db.prepare('UPDATE readings SET image_kept = 0 WHERE token = ?').bind(token).run();
+    }
+  }
   return { token, imageSha256: sha, imageKept: kept };
 }
 
@@ -180,10 +208,33 @@ function solvesExpr(alias: string): string {
     + `WHERE cell.value != 0) >= ${MIN_PUZZLE_GIVENS}))`;
 }
 
+/** The stats, counted at most once per STATS_TTL_S: a count reads every reading
+ * and rescore, and D1's free tier allows 5 million rows a day. */
+const STATS_TTL_S = 600;
+
+export async function getStats(db: D1Like): Promise<SolveStats> {
+  const now = Math.floor(Date.now() / 1000);
+  const cached = await db
+    .prepare('SELECT solved, total, percentage FROM stats_cache WHERE id = 1 AND counted_at > ?')
+    .bind(now - STATS_TTL_S)
+    .first<SolveStats>();
+  if (cached) return { solved: cached.solved, total: cached.total, percentage: cached.percentage };
+  const stats = await countStats(db);
+  await db
+    .prepare('INSERT OR REPLACE INTO stats_cache (id, counted_at, solved, total, percentage) VALUES (1, ?, ?, ?, ?)')
+    .bind(now, stats.solved, stats.total, stats.percentage)
+    .run();
+  return stats;
+}
+
+export async function clearStatsCache(db: D1Like): Promise<void> {
+  await db.prepare('DELETE FROM stats_cache').run();
+}
+
 /** Images whose latest outcome solved. An ambiguous reading counts when it has
  * a puzzle's worth of givens: some published puzzles are ambiguous, but a
  * partial grid, or no Sudoku at all, has solutions too. */
-export async function getStats(db: D1Like): Promise<SolveStats> {
+async function countStats(db: D1Like): Promise<SolveStats> {
   const row = await db
     .prepare(
       `SELECT COUNT(*) AS total, COALESCE(SUM(CASE
