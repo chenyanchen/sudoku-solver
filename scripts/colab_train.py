@@ -1,7 +1,7 @@
 """Train the 9x9 OCR CNN or Corner CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone the pushed HEAD, pull training images from
-R2, train N random seeds, export each, download everything to
+the data lake (scripts/sync_data.py), train N random seeds, export each, download everything to
 data/assets/runs/<tag>/ and stop the runtime (always, even on failure or
 Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
 each seed and import the runs into the local mlruns/. The gate stays off the
@@ -14,11 +14,8 @@ and the models with it.
 Needs:
     - Colab CLI (`uv tool install google-colab-cli`), authenticated.
     - HEAD committed and pushed (the VM clones it from GitHub).
-    - R2 credentials: R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID,
-      R2_SECRET_ACCESS_KEY from the environment, else from the macOS keychain
-      (service `sudoku-solver-r2`, account = variable name):
-          security add-generic-password -s sudoku-solver-r2 -a R2_BUCKET -w
-      They reach the VM as an uploaded 0600 file, never as code: `colab exec`
+    - HF_TOKEN from the environment, else from the macOS keychain (sync_data.py).
+      It reaches the VM as an uploaded 0600 file, never as code: `colab exec`
       writes the code it runs (and `--env` values) to its local history log.
 
 Usage:
@@ -49,19 +46,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.sync_data import hf_token  # noqa: E402
+
 REPO_URL = "https://github.com/chenyanchen/sudoku-solver.git"
 REMOTE_REPO = "/content/sudoku-solver"
 REMOTE_OUT = "/content/out"
-R2_VARS = ("R2_ACCOUNT_ID", "R2_BUCKET", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
-KEYCHAIN_SERVICE = "sudoku-solver-r2"
 # Colab images ship torch with CUDA; these are the rest of the `ml` extra the
 # OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
-REMOTE_DEPS = "timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
+REMOTE_DEPS = "huggingface_hub>=1.0 timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
-SYNTH_CORNER = "assets/synth_corner_v3"  # scripts/synth_corner_data.py output, under data/ and in R2
+SYNTH_CORNER = "assets/synth_corner_v3"  # scripts/synth_corner_data.py output, under data/ and in the data lake
 
 
 @dataclass(frozen=True)
@@ -101,25 +101,6 @@ def colab_bin() -> str:
     if not Path(found).exists():
         raise SystemExit("Colab CLI not found: uv tool install google-colab-cli")
     return found
-
-
-def r2_credentials() -> dict[str, str]:
-    creds = {}
-    for var in R2_VARS:
-        value = os.environ.get(var, "").strip()
-        if not value and sys.platform == "darwin":
-            proc = subprocess.run(
-                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", var, "-w"],
-                capture_output=True, text=True,
-            )
-            value = proc.stdout.strip() if proc.returncode == 0 else ""
-        if not value:
-            raise SystemExit(
-                f"{var} is not set and not in the keychain; add it with:\n"
-                f"  security add-generic-password -s {KEYCHAIN_SERVICE} -a {var} -w"
-            )
-        creds[var] = value
-    return creds
 
 
 class Runtime:
@@ -196,25 +177,25 @@ class Runtime:
         self.cli("download", "-s", self.name, remote, str(local), timeout=900)
 
 
-def setup(rt: Runtime, sha: str, creds: dict[str, str], kind: Kind) -> None:
+def setup(rt: Runtime, sha: str, token: str, kind: Kind) -> None:
     log(f"cloning {sha[:7]} and installing deps")
     rt.sh(
         "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
         f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO}; git checkout -q {sha};"
         f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1"
     )
-    with tempfile.NamedTemporaryFile("w", delete=False, prefix="r2env-") as f:
+    with tempfile.NamedTemporaryFile("w", delete=False, prefix="hfenv-") as f:
         os.chmod(f.name, 0o600)
-        f.write("".join(f"export {k}={shlex.quote(v)}\n" for k, v in creds.items()))
+        f.write(f"export HF_TOKEN={shlex.quote(token)}\n")
     try:
-        rt.upload(Path(f.name), "/root/.r2env")
+        rt.upload(Path(f.name), "/root/.hfenv")
     finally:
         os.unlink(f.name)
-    log("pulling training images from R2")
+    log("pulling training images from the data lake")
     rt.sh(
-        "set -eo pipefail; chmod 600 /root/.r2env; . /root/.r2env;"
+        "set -eo pipefail; chmod 600 /root/.hfenv; . /root/.hfenv;"
         + "".join(f" python scripts/sync_data.py pull --workers 16 --split {split} | tail -3;" for split in kind.splits)
-        + " rm -f /root/.r2env"
+        + " rm -f /root/.hfenv"
     )
 
 
@@ -415,7 +396,7 @@ def main() -> int:
     git("fetch", "-q", "origin")
     if not git("branch", "-r", "--contains", sha):
         raise SystemExit(f"HEAD {sha[:7]} is not on origin; push it first (the VM clones from GitHub).")
-    creds = r2_credentials()
+    token = hf_token()
     seeds = random.SystemRandom().sample(range(10**6), args.seeds)
     tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
     out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
@@ -425,7 +406,7 @@ def main() -> int:
     started = time.time()
     try:
         rt.create()
-        setup(rt, sha, creds, kind)
+        setup(rt, sha, token, kind)
         train(rt, seeds, args, kind)
         export(rt, seeds, kind)
         out_dir.mkdir(parents=True, exist_ok=True)

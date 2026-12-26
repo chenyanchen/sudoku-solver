@@ -24,6 +24,7 @@ export interface D1Like {
 export interface R2Like {
   put(key: string, value: ArrayBuffer | Uint8Array, options?: { httpMetadata?: { contentType?: string } }): Promise<unknown>;
   get(key: string): Promise<{ body: ReadableStream } | null>;
+  delete(key: string): Promise<void>;
   list(options: { prefix: string; cursor?: string }): Promise<{ objects: { key: string }[]; truncated: boolean; cursor?: string }>;
 }
 
@@ -101,12 +102,17 @@ function nowIso(): string {
   return new Date().toISOString().replace(/\.\d{3}Z$/, '+00:00');
 }
 
-/** Bytes of the distinct images kept in R2 since a time (?n). */
-const keptBytesSince = (n: number): string => `(SELECT COALESCE(SUM(bytes), 0) FROM (`
-  + `SELECT MAX(image_bytes) AS bytes FROM readings WHERE image_kept = 1 AND created_at >= ?${n} GROUP BY image_sha256))`;
+// readings.image_kept: where the image is.
+const NOT_KEPT = 0;
+const IN_R2 = 1;
+const ARCHIVED = 2; // moved to the data lake (scripts/archive_uploads.py)
+
+/** Bytes of the distinct images whose readings match. */
+const imageBytes = (where: string): string =>
+  `(SELECT COALESCE(SUM(bytes), 0) FROM (SELECT MAX(image_bytes) AS bytes FROM readings WHERE ${where} GROUP BY image_sha256))`;
 
 /** Record a reading and keep its image, unless the image is over the budget:
- * the reading is then recorded without it (image_kept = 0). */
+ * the reading is then recorded without it (NOT_KEPT). */
 export async function addReading(
   db: D1Like,
   bucket: R2Like | undefined,
@@ -119,16 +125,17 @@ export async function addReading(
   const bytes = input.image.byteLength;
 
   const known = await db
-    .prepare('SELECT 1 AS kept FROM readings WHERE image_sha256 = ? AND image_kept = 1 LIMIT 1')
+    .prepare('SELECT MAX(image_kept) AS kept FROM readings WHERE image_sha256 = ?')
     .bind(sha)
-    .first();
-  const isNew = !known && bucket !== undefined && bytes > 0;
+    .first<{ kept: number | null }>();
+  const isNew = !known?.kept && bucket !== undefined && bytes > 0;
   // One statement checks the budget and claims the bytes, so concurrent uploads cannot overrun it.
   const row = await db
     .prepare(
       'INSERT INTO readings (token, created_at, image_sha256, image_bytes, width, height, detector,'
       + ' status, grid, latency_ms, ocr_model, image_kept) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,'
-      + ` CASE WHEN ?12 THEN ${keptBytesSince(13)} + ?4 <= ?14 AND ${keptBytesSince(15)} + ?4 <= ?16 ELSE ?17 END)`
+      + ` CASE WHEN ?12 THEN ${imageBytes(`image_kept > ${NOT_KEPT} AND created_at >= ?13`)} + ?4 <= ?14`
+      + ` AND ${imageBytes(`image_kept = ${IN_R2}`)} + ?4 <= ?15 ELSE ?16 END)`
       + ' RETURNING image_kept',
     )
     .bind(
@@ -146,13 +153,12 @@ export async function addReading(
       isNew ? 1 : 0,
       now.slice(0, 10),
       budget.dailyBytes,
-      '',
       budget.totalBytes,
-      known ? 1 : 0,
+      known?.kept ?? NOT_KEPT,
     )
     .first<{ image_kept: number }>();
 
-  let kept = row?.image_kept === 1;
+  let kept = Boolean(row?.image_kept);
   if (kept && isNew) {
     const { ext, mime } = detectImageType(input.image);
     try {
@@ -160,10 +166,21 @@ export async function addReading(
     } catch (error) {
       console.error('image not kept', error);
       kept = false;
-      await db.prepare('UPDATE readings SET image_kept = 0 WHERE token = ?').bind(token).run();
+      await db.prepare('UPDATE readings SET image_kept = ? WHERE token = ?').bind(NOT_KEPT, token).run();
     }
   }
   return { token, imageSha256: sha, imageKept: kept };
+}
+
+/** Remove an image from R2 that the data lake has. The record goes first: an
+ * image left behind is still listed, and the next archive removes it. */
+export async function removeArchived(db: D1Like, bucket: R2Like, key: string): Promise<void> {
+  const sha = key.slice('uploads/'.length).split('.')[0];
+  await db
+    .prepare('UPDATE readings SET image_kept = ? WHERE image_sha256 = ? AND image_kept = ?')
+    .bind(ARCHIVED, sha, IN_R2)
+    .run();
+  await bucket.delete(key);
 }
 
 export async function addCorrection(db: D1Like, token: string, grid: Grid): Promise<boolean> {

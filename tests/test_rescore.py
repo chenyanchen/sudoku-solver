@@ -1,4 +1,4 @@
-"""backend.rescore: each upload read again, posted to the Worker."""
+"""backend.rescore: each archived upload read again, posted to the Worker."""
 
 import hashlib
 import json
@@ -9,12 +9,10 @@ from backend import rescore
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_rescore_reads_each_upload_from_the_worker_and_posts_its_reading(monkeypatch, capsys):
+def test_rescore_reads_each_upload_from_the_lake_and_posts_its_reading(monkeypatch, capsys):
     image = (ROOT / "data/raw/images/IMG_8695.jpg").read_bytes()
     key = f"uploads/{hashlib.sha256(image).hexdigest()}.jpg"
     replies = {
-        "http://w/api/v1/admin/uploads": {"keys": [key]},
-        f"http://w/api/v1/admin/{key}": image,
         "http://w/api/v1/admin/rescores": {"stored": 1},
         "http://w/api/v1/stats": {"solved": 1, "total": 1, "percentage": 100.0},
     }
@@ -24,10 +22,23 @@ def test_rescore_reads_each_upload_from_the_worker_and_posts_its_reading(monkeyp
         assert token == "t"
         if body:
             posted.append(body)
-        reply = replies[url]
-        return reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+        return json.dumps(replies[url]).encode()
 
-    monkeypatch.setattr(rescore, "_call", call)
+    class Lake:
+        def __init__(self, token):
+            assert token == "hf"
+
+        def files(self, prefix):
+            assert prefix == "uploads/"
+            return {key: (key[8:-4], len(image))}
+
+        def download(self, key_, dest):
+            assert key_ == key
+            dest.write_bytes(image)
+
+    monkeypatch.setattr(rescore, "call", call)
+    monkeypatch.setattr(rescore, "Lake", Lake)
+    monkeypatch.setenv("HF_TOKEN", "hf")
     monkeypatch.setenv("RESCORE_TOKEN", "t")
     monkeypatch.setattr("sys.argv", ["rescore", "--version", "r2", "--api", "http://w"])
     rescore.main()

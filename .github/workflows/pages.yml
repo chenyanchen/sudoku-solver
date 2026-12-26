@@ -59,7 +59,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv run python -m backend.rescore --version "${GITHUB_SHA::7}"
+      - run: uv run --extra data python -m scripts.archive_uploads
+        env:
+          RESCORE_TOKEN: ${{ secrets.RESCORE_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      - run: uv run --extra data python -m backend.rescore --version "${GITHUB_SHA::7}"
         env:
           CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
           RESCORE_TOKEN: ${{ secrets.RESCORE_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}

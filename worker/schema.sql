@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS readings (
     grid TEXT,
     latency_ms REAL NOT NULL,
     ocr_model TEXT,
-    image_kept INTEGER NOT NULL
+    image_kept INTEGER NOT NULL  -- 0: not kept, 1: in R2, 2: moved to the data lake
 );
 CREATE INDEX IF NOT EXISTS readings_image ON readings (image_sha256);
 CREATE INDEX IF NOT EXISTS readings_created ON readings (created_at);
