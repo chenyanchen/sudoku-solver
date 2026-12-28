@@ -70,8 +70,11 @@ def _cover(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.rand
     n = grid.shape[0]
     w, h = (int(v) for v in rng.uniform(0.5, 3.5, 2) * CELL_PX)
     x, y = int(rng.integers(-w // 2, n - w // 2)), int(rng.integers(-h // 2, n - h // 2))
-    if rng.random() < 0.5:
+    place = rng.random()
+    if place < 0.6:
         x = int(rng.choice([rng.integers(-w // 2, 1), rng.integers(n - w, n - w // 2)]))
+    if place < 0.3:  # over a corner, where phones put a floating window: often a part of one cell only
+        x, y = (int(rng.choice([rng.integers(-v + 8, 1), rng.integers(n - v, n - 8)])) for v in (w, h))
     # Never at the grid's own scale: a digit in the window must not look like one of the grid.
     side = int(np.clip(max(w, h) * rng.choice([rng.uniform(0.1, 0.35), rng.uniform(2.5, 5)]), 8, min(other.shape[:2])))
     oy, ox = int(rng.integers(0, other.shape[0] - side + 1)), int(rng.integers(0, other.shape[1] - side + 1))
@@ -83,7 +86,7 @@ def _cover(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.rand
     covered = np.zeros((n, n), np.float32)
     covered[y0:y1, x0:x1] = 1
     digit = covered.reshape(len(labels), CELL_PX, len(labels), CELL_PX)[:, 9:41, :, 13:37].mean((1, 3))
-    return np.where((labels == 0) | (digit < 0.3), labels, np.where(digit > 0.6, 0, IGNORED))
+    return np.where((labels == 0) | (digit < 0.45), labels, np.where(digit > 0.65, 0, IGNORED))
 
 
 def _photographed(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
