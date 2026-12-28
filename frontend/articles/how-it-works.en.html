@@ -2,26 +2,29 @@
                 <p class="lede">You upload a photo of a newspaper puzzle or a screenshot of an app, and a second later the solution appears. Here is what happens in between, and how we keep a misread digit from passing unnoticed.</p>
 
                 <figure>
-                    <img src="{{static}}/articles/img/pipeline-paper.webp" width="1608" height="360" alt="A photo of a paper Sudoku with the detected grid outlined, the grid straightened, the grid in black and white, and the solved grid">
-                    <figcaption>Find the grid → straighten it → binarize → read and solve. Photo: “sudoku paper puzzle” by Scientific Quilter, CC BY 2.0.</figcaption>
+                    <img src="{{static}}/articles/img/pipeline-paper.webp" width="1192" height="360" alt="A photo of a paper Sudoku with the grid outlined, the grid straightened, and the solved grid">
+                    <figcaption>Find the grid → straighten it → read and solve. Photo: “sudoku paper puzzle” by Scientific Quilter, CC BY 2.0.</figcaption>
                 </figure>
 
                 <h2>1. Find the grid</h2>
-                <p>A small neural network, trained on our own reviewed images, looks at the photo and answers three questions: where the grid’s four corners are, which of them is the top left for somebody reading the digits, and how many cells the grid has on a side, if there is a grid at all. So a photo taken sideways or upside down is simply read the right way up, and a 16×16 puzzle goes to the network that knows letters.</p>
+                <p>A small neural network, trained on our own reviewed images, looks at the photo and answers three questions: where the grid’s four corners are, which of them is the top left for somebody reading the digits, and how many cells the grid has on a side, if there is a grid at all. So a photo taken sideways or upside down is simply read the right way up, and a 16×16 puzzle is recognized as one.</p>
                 <p>It looks twice. The first look, at the whole image, finds roughly where the grid is; the second, at a crop around it, places the corners precisely. For each corner the network draws a heatmap rather than naming coordinates, which turned out to be far more precise.</p>
+                <p>Which way is up is put to a vote among all positions in the image. Each looks only at the digit near it, and the clearer it sees whether that digit is upright, the more its vote counts. An earlier version squeezed the whole image into a short list of numbers before deciding. Thin strokes were lost on the way, and it turned even images it had been trained on the wrong way.</p>
                 <p>Until recently the first try was classic computer vision: find the largest four-sided outline and check it for evenly spaced lines. That works on clean pages, but glare, a missing border, a decorative frame or a window over the grid each needed a rule of its own. Once we had enough real photos to learn from, the network read more of them right, and the rules could go.</p>
 
-                <h2>2. Straighten and clean up</h2>
-                <p>The four corners give a perspective transform, which maps the grid to a flat 450×450 image, cut from the full-resolution photo so that small digits stay sharp. The image is then converted to pure black and white with an adaptive threshold, which compares each pixel with its neighbourhood. That removes shadows, the yellow tint of newsprint, and the colour of an app’s theme.</p>
+                <h2>2. Straighten</h2>
+                <p>The four corners give a perspective transform, which maps the grid to a flat square image with 50×50 pixels per cell. Turning, cropping and straightening are a single step, so the photo is resampled only once and small digits stay sharp.</p>
+                <p>We used to convert the result to pure black and white, to remove shadows and the colour of an app’s theme. But colour and brightness are clues, and pale digits could vanish altogether, so the network now gets the image as it is.</p>
 
                 <figure>
-                    <img src="{{static}}/articles/img/pipeline-screen.webp" width="1608" height="360" alt="A photo of a laptop screen taken at an angle, showing a Sudoku game, with the grid detected, straightened, binarized and solved">
+                    <img src="{{static}}/articles/img/pipeline-screen.webp" width="1192" height="360" alt="A photo of a laptop screen taken at an angle, showing a Sudoku game, with the grid found, straightened and solved">
                     <figcaption>The same steps on a photo of a laptop screen taken at an angle.</figcaption>
                 </figure>
 
                 <h2>3. Read the digits</h2>
-                <p>Each of the 81 cells is cut out and resized to 48×48 pixels, and a convolutional network decides whether it is blank or holds a digit from 1 to 9. The network is tiny, with 38,000 parameters, and reads all 81 cells in about 8 milliseconds on our two-core server. It was trained on our own labeled screenshots and photos, with corners deliberately moved by up to 1.5% so that it copes with slightly misplaced grids.</p>
-                <p>Small fonts get special treatment: when the digits in a grid are smaller than anything seen in training, the cells are zoomed in first.</p>
+                <p>Every cell is cut out and resized to 48×48 pixels, and a second convolutional network decides whether it is blank or which digit is printed in it. The same network reads 9×9 and 16×16 grids, including the letters A–G of the latter. It is tiny, with 63,000 parameters, and runs in your browser: together with finding the grid it usually takes less than 0.2 seconds on a laptop.</p>
+                <p>The network does not look at a cell in isolation; it also takes in the rest of the grid. A very small 3 is a player’s pencil mark in a grid of large digits, and part of the puzzle in a grid where all digits are that small.</p>
+                <p>It was trained on our own labeled screenshots and photos, and learned the letters from synthetic 16×16 grids. Training makes things hard on purpose: corners are moved, images dimmed and blurred, windows cover parts of digits, and ornaments like shells lie in blank cells. Where so little of a digit is left that a person could not read it either, the cell is left out, so that the network does not learn to guess.</p>
 
                 <h2>4. Solve, without touching the digits</h2>
                 <p>We used to let the solver judge the reading: digits with exactly one solution were trusted, and if there was none, it searched for a small change that led to one. We dropped that. A puzzle can be printed with several solutions, and an app screenshot can hold a player’s mistake; both can be read perfectly. A change that happens to make a puzzle solvable is a guess about the image made without looking at it.</p>
@@ -30,7 +33,7 @@
 
                 <h2>5. How we keep it honest</h2>
                 <ul>
-                    <li>A new digit model is released only if it reads every labeled image exactly. An image that once failed and was fixed stays fixed.</li>
+                    <li>A new model is released only if every labeled image is read exactly. An image that once failed and was fixed stays fixed.</li>
                     <li>A separate test set of photos and screenshots is never used for training or for picking models. It is only measured.</li>
                     <li>The page shows the solve rate over all distinct uploaded images, failures included, as read by the current version: every image is read again after each update.</li>
                     <li>When a digit is wrong you can fix it and solve again. Corrections become training data.</li>
