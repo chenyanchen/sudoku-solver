@@ -224,6 +224,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=4e-3, help="Highest learning rate of the one-cycle schedule")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--val-ratio", type=float, default=0.2)
+    parser.add_argument("--amp", action=argparse.BooleanOptionalAction, default=True, help="Mixed precision, on CUDA only")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--arch", default="grid_gray_16-p-32-32-p-64-64-p-128-128",
@@ -290,6 +291,9 @@ def main() -> int:
         optimizer, args.lr, total_steps=args.epochs * len(train_loader), pct_start=0.15,
     )
 
+    amp = args.amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler(device.type, enabled=amp)
+
     use_repo_mlruns("sudoku-digit-cnn" if args.num_classes == 10 else "sudoku-digit-cnn-16x16")
     with mlflow.start_run() as run:
         mlflow.log_params({
@@ -305,6 +309,7 @@ def main() -> int:
             "val_ratio": args.val_ratio,
             "seed": args.seed,
             "device": device.type,
+            "amp": amp,
             "optimizer": "AdamW",
             "scheduler": "OneCycleLR",
             "num_train_samples": len(train_samples),
@@ -344,10 +349,12 @@ def main() -> int:
 
             for cells, labels in train_loader:
                 optimizer.zero_grad(set_to_none=True)
-                logits = model.read_grids(cells.flatten(0, 1).to(device), len(cells))
-                loss = criterion(logits, labels.flatten().to(device))
-                loss.backward()
-                optimizer.step()
+                with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
+                    logits = model.read_grids(cells.flatten(0, 1).to(device), len(cells))
+                loss = criterion(logits.float(), labels.flatten().to(device))
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
                 scheduler.step()
                 train_loss += loss.detach()
 

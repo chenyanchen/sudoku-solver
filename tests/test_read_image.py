@@ -1,10 +1,10 @@
-"""The web reading path: the Corner CNN says where, which way up and how large; the Digit CNN reads that."""
+"""The web reading path: the Grid CNN says where, which way up and how large; the Digit CNN reads that."""
 
 import numpy as np
 import pytest
 
 from backend.api import routes
-from backend.cv.corner_cnn import GridView
+from backend.cv.grid_cnn import GridView
 from backend.cv.digits import DigitReading
 
 QUAD = np.float32([[10, 10], [90, 10], [90, 90], [10, 90]])
@@ -13,15 +13,15 @@ IMAGE = np.full((100, 100, 3), 255, np.uint8)
 
 @pytest.fixture
 def seen(monkeypatch):
-    """Configure what the Corner CNN sees; returns the (reader, warp side, size) of each Digit CNN call."""
+    """Configure what the Grid CNN sees; returns the (reader, warp side, size) of each Digit CNN call."""
     calls = []
 
     def configure(view):
-        class CornerCnn:
+        class GridCnn:
             def find(self, image):
                 return view
 
-        monkeypatch.setattr(routes, "_get_corner_cnn", lambda: CornerCnn())
+        monkeypatch.setattr(routes, "_get_grid_cnn", lambda: GridCnn())
         monkeypatch.setattr(routes, "_get_digit_cnn", lambda: "9x9 model")
         monkeypatch.setattr(routes, "_get_digit_cnn_16x16", lambda: "16x16 model")
 

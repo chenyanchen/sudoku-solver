@@ -16,7 +16,7 @@ import numpy as np
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..cv.cell_extractor import CELL_PX
-from ..cv.corner_cnn import CornerCnn
+from ..cv.grid_cnn import GridCnn
 from ..cv.detector import warp_grid
 from ..models.schemas import (
     HealthResponse,
@@ -32,7 +32,7 @@ router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
 _DIGIT_CNN_16X16: DigitCnn | None = None
 _DIGIT_CNN_16X16_DEFAULT = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_digit_cnn_16x16.onnx"
-_CORNER_CNN: CornerCnn | None = None
+_GRID_CNN: GridCnn | None = None
 _LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -72,20 +72,20 @@ def image_to_base64(image: np.ndarray) -> str:
     return base64.b64encode(buffer).decode("utf-8")
 
 
-def _get_corner_cnn() -> CornerCnn | None:
-    global _CORNER_CNN
-    if _CORNER_CNN is None:
-        _CORNER_CNN = CornerCnn(model_path=os.getenv("CORNER_CNN_MODEL_PATH"))
-        if not _CORNER_CNN.is_ready:
-            _LOGGER.info("Corner CNN unavailable: %s", _CORNER_CNN.load_error)
-    return _CORNER_CNN if _CORNER_CNN.is_ready else None
+def _get_grid_cnn() -> GridCnn | None:
+    global _GRID_CNN
+    if _GRID_CNN is None:
+        _GRID_CNN = GridCnn(model_path=os.getenv("GRID_CNN_MODEL_PATH"))
+        if not _GRID_CNN.is_ready:
+            _LOGGER.info("Grid CNN unavailable: %s", _GRID_CNN.load_error)
+    return _GRID_CNN if _GRID_CNN.is_ready else None
 
 
 @dataclass
 class GridReading:
     digits: DigitReading
     warped: np.ndarray  # the grid, upright, CELL_PX per cell
-    detector_name: str = "corner_cnn"
+    detector_name: str = "grid_cnn"
 
 
 # Larger images are read at this size. Half the uploads are 12MP photos, and
@@ -104,14 +104,14 @@ def fit_for_reading(image: np.ndarray) -> np.ndarray:
 
 
 def read_image(image: np.ndarray) -> GridReading | None:
-    """Find the grid with the Corner CNN and read its givens; None if it sees no 9x9 or 16x16 grid.
+    """Find the grid with the Grid CNN and read its givens; None if it sees no 9x9 or 16x16 grid.
 
     Where the grid is, which way up and how large come from the image alone.
     Whether the givens have a solution is asked afterwards, by whoever solves them.
     """
-    corner_cnn = _get_corner_cnn()
+    grid_cnn = _get_grid_cnn()
     image = fit_for_reading(image)
-    view = corner_cnn.find(image) if corner_cnn else None
+    view = grid_cnn.find(image) if grid_cnn else None
     reader = {9: _get_digit_cnn, 16: _get_digit_cnn_16x16}.get(view.size, lambda: None)() if view else None
     if reader is None:
         return None

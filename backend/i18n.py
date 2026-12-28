@@ -73,7 +73,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits you corrected. "
                          "No IP address and no file name. Images are used only to improve recognition "
                          "and are never published.",
-        "footer": "Recognition: a Corner CNN and a Digit CNN, running in your browser.",
+        "footer": "Recognition: a Grid CNN and a Digit CNN, running in your browser.",
         "how_link": "How the recognition works",
     },
     "zh": {
@@ -115,7 +115,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_q": "你们会保存什么？",
         "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字。不记录 IP 地址和文件名。"
                          "图片只用于改进识别，不会公开。",
-        "footer": "识别：Corner CNN 与 Digit CNN，运行在你的浏览器中。",
+        "footer": "识别：Grid CNN 与 Digit CNN，运行在你的浏览器中。",
         "how_link": "识别是怎么做的",
     },
 }
@@ -251,13 +251,13 @@ ARTICLE_TEXT: dict[str, dict[str, dict[str, str]]] = {
     "how-it-works": {
         "en": {
             "title": "How a Photo Becomes a Solved Sudoku – Sudoku Solver",
-            "description": "A Corner CNN finds the grid, a 38K-parameter Digit CNN reads its cells, and only "
+            "description": "A Grid CNN finds the grid, a 38K-parameter Digit CNN reads its cells, and only "
                            "then does the solver look at them: how Sudoku Solver reads photos and screenshots.",
             "back": "Solve a Sudoku",
         },
         "zh": {
             "title": "一张照片如何变成解好的数独 – 数独求解器",
-            "description": "Corner CNN 找网格，3.8 万参数的 Digit CNN 读数字，读完才交给求解器："
+            "description": "Grid CNN 找网格，3.8 万参数的 Digit CNN 读数字，读完才交给求解器："
                            "数独求解器是怎样识别照片和截图的。",
             "back": "去解一道数独",
         },

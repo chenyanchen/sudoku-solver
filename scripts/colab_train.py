@@ -1,4 +1,4 @@
-"""Train a Digit CNN (9x9 or 16x16) or the Corner CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train a Digit CNN (9x9 or 16x16) or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -22,10 +22,10 @@ Needs:
 Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
-    uv run python scripts/colab_train.py --model corner-cnn --version 4.3.0
+    uv run python scripts/colab_train.py --model grid-cnn --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {digit-cnn,digit-cnn-16x16,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {digit-cnn,digit-cnn-16x16,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -63,7 +63,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
 SYNTH_16 = "assets/synth_16x16"
-SYNTH_CORNER = "assets/synth_corner_v4"  # scripts/synth_corner_data.py output, under data/ and in the data lake
+SYNTH_GRID = "assets/synth_corner_v5"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
 @dataclass(frozen=True)
@@ -90,10 +90,10 @@ KINDS = {
                             f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
                             "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 60, 60, 0.05,
                             ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
-    "corner-cnn": Kind("sudoku-corner-cnn",
-                       f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
-                       "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
-                       ("train", SYNTH_CORNER)),
+    "grid-cnn": Kind("sudoku-grid-cnn",
+                       f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
+                       "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
+                       ("train", SYNTH_GRID)),
 }
 
 
@@ -323,7 +323,7 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
                     [sys.executable, "scripts/eval_recognition.py", "--strict",
-                     "--digit-cnn", str(released if kind.release == "corner-cnn" else model), "--labels", kind.gate_labels,
+                     "--digit-cnn", str(released if kind.release == "grid-cnn" else model), "--labels", kind.gate_labels,
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
                     cwd=REPO_ROOT, env={**os.environ, "DIGIT_CNN_MODEL_PATH": str(released), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
@@ -400,15 +400,15 @@ def main() -> int:
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
     parser.add_argument("--high-mem", action=argparse.BooleanOptionalAction, default=True,
-                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Corner CNN seeds"
+                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Grid CNN seeds"
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (digit CNNs), 80 (corner-cnn)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit CNNs), 80 (grid-cnn)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit CNNs), 0.1 (corner-cnn)")
-    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, corner_cnn_arch.py)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit CNNs), 0.1 (grid-cnn)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, grid_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()

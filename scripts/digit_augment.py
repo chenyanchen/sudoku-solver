@@ -16,7 +16,7 @@ from backend.cv.cell_extractor import CELL_PX, extract_cells
 
 PAD = 25  # pixels of surroundings kept around a warped grid, for corners that are off
 IGNORED = -100  # label of a cell too covered to tell (torch's ignore_index)
-CORNER_JITTER = 0.015  # of the grid's side: about what the Corner CNN is off
+CORNER_JITTER = 0.015  # of the grid's side: about what the Grid CNN is off
 
 
 @dataclass
@@ -46,10 +46,14 @@ def augmented(sample: GridSample, other: np.ndarray, rng: np.random.Generator) -
     grid = _corners_off(sample.warp, rng) if rng.random() < 0.8 else sample.warp[PAD:-PAD, PAD:-PAD].copy()
     if rng.random() < 0.12:
         labels = _cover(grid, labels, other, rng)
+    if rng.random() < 0.15:
+        _decorate(grid, labels, other, rng)
     grid = _photographed(grid, rng)
     if rng.random() < 0.15:
         _highlight(grid, size, rng)
     cells = extract_cells(grid, size).copy()
+    if rng.random() < 0.15:
+        _note_digits(cells, labels.ravel(), rng)
     if rng.random() < 0.2:
         cells = _smaller_font(cells, rng)
     if rng.random() < 0.3:
@@ -82,11 +86,54 @@ def _cover(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.rand
     if rng.random() < 0.4:
         window = cv2.GaussianBlur(window, (0, 0), rng.uniform(1, 6))
     x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, n), min(y + h, n)
-    grid[y0:y1, x0:x1] = window[y0 - y : y1 - y, x0 - x : x1 - x]
-    covered = np.zeros((n, n), np.float32)
-    covered[y0:y1, x0:x1] = 1
-    digit = covered.reshape(len(labels), CELL_PX, len(labels), CELL_PX)[:, 9:41, :, 13:37].mean((1, 3))
-    return np.where((labels == 0) | (digit < 0.45), labels, np.where(digit > 0.65, 0, IGNORED))
+    covered = np.zeros((n, n), np.uint8)
+    if rng.random() < 0.15:  # the image ends here: a corner of the grid is cut off
+        cut = np.array([[0, 0], [w, 0], [0, h]]) * [1 if rng.random() < 0.5 else -1, 1 if rng.random() < 0.5 else -1]
+        corner = [0 if cut[:, axis].min() == 0 else n - 1 for axis in range(2)]
+        cv2.fillConvexPoly(covered, (cut + corner).astype(np.int32), 1)
+        page = np.full_like(grid, rng.choice([0, 114, 255]))
+    else:
+        covered[y0:y1, x0:x1] = 1
+        page = grid.copy()
+        page[y0:y1, x0:x1] = window[y0 - y : y1 - y, x0 - x : x1 - x]
+    seen = _strokes_left(grid, covered, labels)
+    np.copyto(grid, page, where=covered[..., None] > 0)
+    return np.where((labels == 0) | (seen > 0.5), labels, np.where(seen < 0.1, 0, IGNORED))
+
+
+def _strokes_left(grid: np.ndarray, covered: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """The part of each digit's strokes that stays in sight, 1 in cells nothing covers.
+
+    By strokes, not by area: a window over half the cell can hide a whole 1.
+    """
+    size = len(labels)
+    seen = np.ones((size, size))
+    for row, col in zip(*np.nonzero((labels > 0) & covered.reshape(size, CELL_PX, size, CELL_PX).any((1, 3)))):
+        at = np.s_[row * CELL_PX + 6 : (row + 1) * CELL_PX - 6, col * CELL_PX + 6 : (col + 1) * CELL_PX - 6]
+        cell = grid[at].astype(np.int16)
+        contrast = np.abs(cell - np.median(cell, axis=(0, 1))).sum(2)
+        strokes = contrast > 0.5 * np.percentile(contrast, 98)
+        seen[row, col] = (strokes & (covered[at] == 0)).sum() / max(1, strokes.sum())
+    return seen
+
+
+def _decorate(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.random.Generator) -> None:
+    """Shells, coins, badges: small things that are no digits, in blank cells."""
+    size, blanks = len(labels), np.argwhere(labels == 0)
+    for row, col in blanks[rng.permutation(len(blanks))[: rng.integers(1, 6)]]:
+        w, h = (int(v) for v in rng.integers(9, 28, 2))
+        x = col * CELL_PX + int(rng.integers(2, CELL_PX - 1 - w))
+        y = row * CELL_PX + int(rng.integers(2, CELL_PX - 1 - h))
+        # So near that a digit in it is only a patch of colour.
+        side = int(rng.integers(5, 16))
+        oy, ox = int(rng.integers(0, other.shape[0] - side)), int(rng.integers(0, other.shape[1] - side))
+        thing = cv2.resize(other[oy : oy + side, ox : ox + side], (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+        thing += rng.normal(0, rng.uniform(0, 40), 3) + np.linspace(-1, 1, h)[:, None, None] * rng.uniform(-60, 60)
+        shape = np.zeros((h, w), np.float32)
+        cv2.ellipse(shape, (w // 2, h // 2), (max(2, w // 2 - 1), max(2, h // 2 - 1)), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
+        shape = cv2.GaussianBlur(shape, (0, 0), rng.uniform(0.3, 1.5))[..., None]
+        at = np.s_[y : y + h, x : x + w]
+        grid[at] = np.clip(grid[at] * (1 - shape) + thing * shape, 0, 255).astype(np.uint8)
 
 
 def _photographed(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -164,6 +211,19 @@ def _smaller_font(cells: np.ndarray, rng: np.random.Generator) -> np.ndarray:
                            before, after, before, after, cv2.BORDER_REPLICATE)
         for cell in cells
     ])
+
+
+def _note_digits(cells: np.ndarray, labels: np.ndarray, rng: np.random.Generator) -> None:
+    """Pencil marks in blank cells: digits of this grid, much smaller than its givens."""
+    n, givens, blanks = cells.shape[1], np.flatnonzero(labels > 0), np.flatnonzero(labels == 0)
+    if not len(givens):
+        return
+    side = int(rng.integers(round(n * 0.22), round(n * 0.4)))
+    for i in blanks[rng.permutation(len(blanks))[: rng.integers(1, 12)]]:
+        for _ in range(int(rng.integers(1, 4))):
+            mark = cv2.resize(cells[rng.choice(givens)][5:-5, 5:-5], (side, side), interpolation=cv2.INTER_AREA)
+            y, x = rng.integers(3, n - 2 - side, 2)
+            cells[i, y : y + side, x : x + side] = mark
 
 
 def _mark_cells(cells: np.ndarray, labels: np.ndarray, rng: np.random.Generator) -> None:

@@ -1,4 +1,4 @@
-"""Corner CNN detector: where a Sudoku grid is, which way up, and its size, via ONNX."""
+"""Grid CNN detector: where a Sudoku grid is, which way up, and its size, via ONNX."""
 
 from __future__ import annotations
 
@@ -11,16 +11,16 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .corner_cnn_arch import SIZES
+from .grid_cnn_arch import SIZES
 from .detector import DetectionResult
 
 LOGGER = logging.getLogger(__name__)
 
-DEFAULT_CORNER_CNN_MODEL = (
+DEFAULT_GRID_CNN_MODEL = (
     Path(__file__).resolve().parents[2]
     / "models"
     / "releases"
-    / "sudoku_corner_cnn.onnx"
+    / "sudoku_grid_cnn.onnx"
 )
 
 INPUT_SIZE = 256  # models exported without a fixed input side
@@ -31,7 +31,7 @@ PAD_COLOR = (114, 114, 114)  # around the letterboxed image, and past the image'
 def crop_around(image: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(crop, its top left corner in the image): `corners` and a margin, gray past the image's edges.
 
-    find() and training (scripts/train_corner_cnn.py) must cut the same crops.
+    find() and training (scripts/train_grid_cnn.py) must cut the same crops.
     """
     x0, y0 = corners.min(axis=0)
     x1, y1 = corners.max(axis=0)
@@ -48,7 +48,7 @@ def crop_around(image: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.
 
 @dataclass
 class GridView:
-    """A Sudoku grid as the Corner CNN sees it in an image."""
+    """A Sudoku grid as the Grid CNN sees it in an image."""
 
     corners: np.ndarray  # TL, TR, BR, BL for an upright reader, in image coordinates
     size: int  # cells per side: 6, 9 or 16; 0 when the image shows no grid
@@ -72,8 +72,8 @@ def image_order(corners: np.ndarray) -> tuple[np.ndarray, int]:
     return np.roll(corners, turns, axis=0), turns
 
 
-class CornerCnn:
-    """Finds the Sudoku grid in an image with a small CNN (backend/cv/corner_cnn_arch.py)."""
+class GridCnn:
+    """Finds the Sudoku grid in an image with a small CNN (backend/cv/grid_cnn_arch.py)."""
 
     def __init__(
         self,
@@ -85,7 +85,7 @@ class CornerCnn:
         self._load_error: Optional[str] = None
         self.last_confidence: float = 0.0
 
-        path = Path(model_path) if model_path else DEFAULT_CORNER_CNN_MODEL
+        path = Path(model_path) if model_path else DEFAULT_GRID_CNN_MODEL
         self._load_model(path)
 
     @property
@@ -98,7 +98,7 @@ class CornerCnn:
 
     def _load_model(self, path: Path) -> None:
         if not path.exists():
-            self._load_error = f"Corner CNN model not found: {path}"
+            self._load_error = f"Grid CNN model not found: {path}"
             return
         options = ort.SessionOptions()
         options.enable_cpu_mem_arena = False  # as the digit CNN's: it keeps its peak
@@ -109,13 +109,13 @@ class CornerCnn:
         self._input_name = model_input.name
         if isinstance(model_input.shape[-1], int):  # (batch, 3, side, side)
             self._input_size = model_input.shape[-1]
-        LOGGER.info("Corner CNN detector loaded: %s", path.name)
+        LOGGER.info("Grid CNN detector loaded: %s", path.name)
 
     def detect(self, image: np.ndarray) -> DetectionResult | None:
         view = self.find(image)
         if view is None or not view.size:
             return None
-        return DetectionResult(corners=view.corners, detector_name="corner_cnn")
+        return DetectionResult(corners=view.corners, detector_name="grid_cnn")
 
     def find(self, image: np.ndarray) -> GridView | None:
         """The grid in `image`; None if the corners found are no quad.

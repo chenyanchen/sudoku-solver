@@ -6,10 +6,10 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.cv.cell_extractor import extract_cells
+from backend.cv.cell_extractor import CELL_PX, extract_cells
 from backend.solver.backtracking import SudokuSolver, is_valid_grid
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels
-from scripts.digit_augment import IGNORED, PAD, GridSample, augmented, cells_of
+from scripts.digit_augment import IGNORED, PAD, GridSample, _strokes_left, augmented, cells_of
 from scripts.train_digit_cnn import REPO_ROOT, SizeBatches, build_samples, grouped_split
 
 LABELS = json.loads((REPO_ROOT / "data" / "labels" / "sudoku_labels.json").read_text())
@@ -67,6 +67,20 @@ def test_augmented_grids_keep_their_labels_unless_covered(size):
         covered += changed.any()
     assert 0 < covered < 20
     np.testing.assert_array_equal(sample.warp, before)  # the page itself is left alone
+
+
+def test_a_covered_digit_counts_by_the_strokes_in_sight():
+    sample = _printed(9)
+    grid = sample.warp[PAD:-PAD, PAD:-PAD]
+    row, col = np.argwhere(sample.labels == 7)[0]
+    at = np.s_[row * CELL_PX : (row + 1) * CELL_PX, col * CELL_PX : (col + 1) * CELL_PX]
+    ink = np.argwhere(grid[at].min(2) < 100)
+    covered = np.zeros(grid.shape[:2], np.uint8)
+    covered[at][: ink[:, 0].min()] = 1  # up to the digit
+    assert _strokes_left(grid, covered, sample.labels)[row, col] == 1
+    covered[at][: ink[:, 0].max() + 1] = 1  # and all of it, though not all of the cell
+    assert _strokes_left(grid, covered, sample.labels)[row, col] == 0
+    assert (np.delete(_strokes_left(grid, covered, sample.labels), row * 9 + col) == 1).all()
 
 
 def test_a_batch_holds_grids_of_one_size():

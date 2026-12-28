@@ -46,10 +46,10 @@ async function load(): Promise<Models> {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = { wasm: url(ASSETS.ort) };
   const opencvReady = cvFactory({ locateFile: () => url(ASSETS.opencv) }).then(setOpenCV);
-  const [digit, digit16, corner] = await Promise.all([
-    loadModel(ASSETS.models.digit), loadModel(ASSETS.models.digit16), loadModel(ASSETS.models.corner), opencvReady,
+  const [digit, digit16, grid] = await Promise.all([
+    loadModel(ASSETS.models.digit), loadModel(ASSETS.models.digit16), loadModel(ASSETS.models.grid), opencvReady,
   ]);
-  return { digit, digit16, corner };
+  return { digit, digit16, grid };
 }
 
 let loading: Promise<Models> | null = null;

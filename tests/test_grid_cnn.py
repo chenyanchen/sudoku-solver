@@ -5,7 +5,7 @@ import random
 import numpy as np
 import pytest
 
-from backend.cv.corner_cnn import PAD_COLOR, CornerCnn, crop_around, image_order, reading_order
+from backend.cv.grid_cnn import PAD_COLOR, GridCnn, crop_around, image_order, reading_order
 
 
 class Session:
@@ -20,7 +20,7 @@ class Session:
 
 
 def _detector(*passes):
-    detector = CornerCnn.__new__(CornerCnn)
+    detector = GridCnn.__new__(GridCnn)
     detector._input_name, detector._input_size = "input", 256
     detector._session = Session(*passes)
     return detector
@@ -58,7 +58,7 @@ def test_geometric_confidence_prefers_valid_perspective_quad():
         dtype=np.float32,
     )
 
-    score = CornerCnn._geometric_confidence(corners, corners, 1000, 1000)
+    score = GridCnn._geometric_confidence(corners, corners, 1000, 1000)
 
     assert score > 0.8
 
@@ -73,7 +73,7 @@ def test_geometric_confidence_penalizes_out_of_bounds_predictions():
         dtype=np.float32,
     )
 
-    score = CornerCnn._geometric_confidence(corners_raw, corners_clipped, 1000, 1000)
+    score = GridCnn._geometric_confidence(corners_raw, corners_clipped, 1000, 1000)
 
     assert score < 0.7
 
@@ -92,7 +92,7 @@ def test_crop_around_goes_on_in_gray_past_the_image():
 
 def test_close_view_keeps_the_corners_on_the_grid():
     pytest.importorskip("mlflow")
-    from scripts.train_corner_cnn import close_view
+    from scripts.train_grid_cnn import close_view
 
     # The two bottom corners are marked; the cut may put any of them in the gray.
     image = np.zeros((400, 300, 3), dtype=np.uint8)
@@ -115,7 +115,7 @@ def test_close_view_keeps_the_corners_on_the_grid():
 @pytest.mark.parametrize("turns", range(4))
 def test_turned_grids_are_read_from_their_top_left(turns):
     pytest.importorskip("mlflow")
-    from scripts.train_corner_cnn import quarter_turns
+    from scripts.train_grid_cnn import quarter_turns
 
     image = np.zeros((200, 200, 3), dtype=np.uint8)
     corners = np.float32([[40, 30], [150, 40], [160, 170], [30, 160]])  # as read
@@ -131,9 +131,32 @@ def test_turned_grids_are_read_from_their_top_left(turns):
     assert (reading_order(shown, seen_turns) == points).all()
 
 
+@pytest.mark.parametrize("turns", range(4))
+def test_the_turns_follow_from_where_the_positions_are(turns):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("mlflow")
+    from backend.cv.grid_cnn_arch import turns_from_places
+    from scripts.train_grid_cnn import places_in
+
+    shown = torch.tensor([[[0.2, 0.15], [0.75, 0.2], [0.8, 0.85], [0.15, 0.8]]])  # as the image shows them
+    reader = shown.roll(-turns, 1)
+    ys, xs = torch.meshgrid((torch.arange(48) + 0.5) / 48, (torch.arange(48) + 0.5) / 48, indexing="ij")
+    u, v = places_in(reader, xs, ys)
+    inside = ((u > 0) & (u < 1) & (v > 0) & (v < 1)).float()
+    assert 0.3 < inside.mean() < 0.5
+
+    # Each corner of the grid is a corner of the square, in reading order.
+    x, y = reader[0].T
+    at = torch.stack(places_in(reader, x[None], y[None]))[:, 0, 0]
+    torch.testing.assert_close(at, torch.tensor([[0.0, 1, 1, 0], [0, 0, 1, 1]]), atol=1e-4, rtol=0)
+
+    logits = turns_from_places(inside, torch.stack([u, v], 1), shown)
+    assert logits.softmax(1)[0, turns] > 0.99
+
+
 def test_beside_the_grid_there_is_no_grid():
     pytest.importorskip("mlflow")
-    from scripts.train_corner_cnn import beside_grid
+    from scripts.train_grid_cnn import beside_grid
 
     image = np.zeros((400, 200, 3), dtype=np.uint8)
     image[100:290, 5:195] = 255
@@ -146,7 +169,7 @@ def test_beside_the_grid_there_is_no_grid():
 
 def test_a_window_covers_one_corner():
     pytest.importorskip("mlflow")
-    from scripts.train_corner_cnn import cover_corner
+    from scripts.train_grid_cnn import cover_corner
 
     corners = np.float32([[50, 50], [230, 50], [230, 230], [50, 230]])
     for seed in range(20):

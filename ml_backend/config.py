@@ -8,20 +8,20 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-_corner_cnn = None
+_grid_cnn = None
 _digit_cnn = None
 
 _DIGIT_CNN_ENV = "DIGIT_CNN_MODEL_PATH"
-_CORNER_CNN_ENV = "CORNER_CNN_MODEL_PATH"
+_GRID_CNN_ENV = "GRID_CNN_MODEL_PATH"
 
 
 def validate_backend_model_env() -> tuple[Path, Path]:
     digit_cnn_path = os.getenv(_DIGIT_CNN_ENV)
-    corner_cnn_path = os.getenv(_CORNER_CNN_ENV)
+    grid_cnn_path = os.getenv(_GRID_CNN_ENV)
 
     missing = [
         name
-        for name, value in ((_DIGIT_CNN_ENV, digit_cnn_path), (_CORNER_CNN_ENV, corner_cnn_path))
+        for name, value in ((_DIGIT_CNN_ENV, digit_cnn_path), (_GRID_CNN_ENV, grid_cnn_path))
         if not value
     ]
     if missing:
@@ -30,8 +30,8 @@ def validate_backend_model_env() -> tuple[Path, Path]:
         )
 
     digit_cnn = Path(digit_cnn_path)
-    corner_cnn = Path(corner_cnn_path)
-    for path, env_name in ((digit_cnn, _DIGIT_CNN_ENV), (corner_cnn, _CORNER_CNN_ENV)):
+    grid_cnn = Path(grid_cnn_path)
+    for path, env_name in ((digit_cnn, _DIGIT_CNN_ENV), (grid_cnn, _GRID_CNN_ENV)):
         if not path.exists():
             raise RuntimeError(f"{env_name} points to a missing file: {path}")
         meta_path = _meta_path(path)
@@ -40,7 +40,7 @@ def validate_backend_model_env() -> tuple[Path, Path]:
                 f"Release metadata file is missing for {env_name}: {meta_path}"
             )
 
-    return digit_cnn, corner_cnn
+    return digit_cnn, grid_cnn
 
 
 def _meta_path(model_path: Path) -> Path:
@@ -71,10 +71,10 @@ def read_release_metadata(model_path: Path) -> dict[str, Any]:
 
 
 def current_release_versions() -> tuple[str, str]:
-    digit_cnn_path, corner_cnn_path = validate_backend_model_env()
+    digit_cnn_path, grid_cnn_path = validate_backend_model_env()
     digit_cnn_version = read_release_metadata(digit_cnn_path)["model_version"]
-    corner_cnn_version = read_release_metadata(corner_cnn_path)["model_version"]
-    return digit_cnn_version, corner_cnn_version
+    grid_cnn_version = read_release_metadata(grid_cnn_path)["model_version"]
+    return digit_cnn_version, grid_cnn_version
 
 
 def get_ls_url() -> str:
@@ -97,19 +97,19 @@ def get_ls_access_token() -> str:
         return json.loads(resp.read())["access"]
 
 
-def get_corner_cnn():
-    global _corner_cnn
-    if _corner_cnn is None:
-        from backend.cv.corner_cnn import CornerCnn
+def get_grid_cnn():
+    global _grid_cnn
+    if _grid_cnn is None:
+        from backend.cv.grid_cnn import GridCnn
 
-        _corner_cnn = CornerCnn(model_path=os.getenv(_CORNER_CNN_ENV))
-    return _corner_cnn
+        _grid_cnn = GridCnn(model_path=os.getenv(_GRID_CNN_ENV))
+    return _grid_cnn
 
 
 def get_digit_cnn():
     global _digit_cnn
     if _digit_cnn is None:
-        digit_cnn_path, _corner_cnn_path = validate_backend_model_env()
+        digit_cnn_path, _grid_cnn_path = validate_backend_model_env()
         from backend.cv.digit_cnn import DigitCnn
 
         _digit_cnn = DigitCnn(model_path=digit_cnn_path)

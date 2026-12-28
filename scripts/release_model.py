@@ -3,7 +3,7 @@
 Usage:
     uv run python scripts/release_model.py digit-cnn --run-id <id> --version <YYYYMMDD.N>
     uv run python scripts/release_model.py digit-cnn-16x16 --run-id <id> --version <YYYYMMDD.N>
-    uv run python scripts/release_model.py corner-cnn --run-id <id> --version <YYYYMMDD.N>
+    uv run python scripts/release_model.py grid-cnn --run-id <id> --version <YYYYMMDD.N>
 """
 
 from __future__ import annotations
@@ -195,13 +195,13 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
     return 0
 
 
-def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
+def release_grid_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
     client = MlflowClient()
     run = client.get_run(run_id)
 
     warp_iou = run.data.metrics.get("warp_iou", 0.0)
 
-    print("Corner CNN Release")
+    print("Grid CNN Release")
     print(f"  Run ID:    {run_id}")
     print(f"  warp_iou:  {warp_iou:.4f}")
     print(f"  Version:   {release_version}")
@@ -215,12 +215,12 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
         local_path = client.download_artifacts(run_id, pt_artifacts[0], tmpdir)
         pt_path = Path(local_path)
 
-        output_path = RELEASES_DIR / f"sudoku_corner_cnn_{release_version}.onnx"
+        output_path = RELEASES_DIR / f"sudoku_grid_cnn_{release_version}.onnx"
         if output_path.exists():
             raise SystemExit(f"Release already exists: {output_path}")
         result = subprocess.run(
             [
-                sys.executable, str(REPO_ROOT / "scripts" / "export_corner_cnn_onnx.py"),
+                sys.executable, str(REPO_ROOT / "scripts" / "export_grid_cnn_onnx.py"),
                 "--checkpoint", str(pt_path),
                 "--output", str(output_path),
             ],
@@ -230,13 +230,13 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
         gates = [
-            _gate(RELEASES_DIR / f"{prefix}.onnx", labels, {"CORNER_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
+            _gate(RELEASES_DIR / f"{prefix}.onnx", labels, {"GRID_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
             for prefix, labels, _ in DIGIT_CNNS.values()
         ]
 
         _write_release_metadata(
             artifact_path=output_path,
-            model_type="corner_cnn",
+            model_type="grid_cnn",
             model_version=release_version,
             run=run,
             metric_name="warp_iou",
@@ -244,7 +244,7 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
             release_git=release_git,
             extra={"training_version": run.data.params.get("version"), "release_gate": gates},
         )
-        _replace_release(RELEASES_DIR / "sudoku_corner_cnn.onnx", output_path)
+        _replace_release(RELEASES_DIR / "sudoku_grid_cnn.onnx", output_path)
 
     print(f"  Output:  {output_path}")
     return 0
@@ -252,7 +252,7 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Release model from MLflow")
-    parser.add_argument("model", choices=[*DIGIT_CNNS, "corner-cnn"], help="Model type to release")
+    parser.add_argument("model", choices=[*DIGIT_CNNS, "grid-cnn"], help="Model type to release")
     parser.add_argument(
         "--version",
         required=True,
@@ -270,7 +270,7 @@ def main() -> int:
     release_git, _ = git_state(args.allow_dirty)
     if args.model in DIGIT_CNNS:
         return release_digit_cnn(args.run_id, args.version, release_git, args.model)
-    return release_corner_cnn(args.run_id, args.version, release_git)
+    return release_grid_cnn(args.run_id, args.version, release_git)
 
 
 if __name__ == "__main__":

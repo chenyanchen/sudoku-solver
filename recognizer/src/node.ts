@@ -26,6 +26,6 @@ export async function loadModels(paths: Record<keyof Models, string>): Promise<M
   return {
     digit: await loadModel(paths.digit),
     digit16: await loadModel(paths.digit16),
-    corner: await loadModel(paths.corner),
+    grid: await loadModel(paths.grid),
   };
 }

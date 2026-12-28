@@ -1,11 +1,11 @@
-// Port of backend/cv/corner_cnn.py.
+// Port of backend/cv/grid_cnn.py.
 
 import { opencv, quadMat, scoped, scopedAsync, type Mat, type Point, type Quad } from './cv.ts';
 import type { Model } from './model.ts';
 import { rint } from './numeric.ts';
 
 const INPUT_SIZE = 384;
-const SIZES = [0, 6, 9, 16]; // classes of the size output (corner_cnn_arch.py)
+const SIZES = [0, 6, 9, 16]; // classes of the size output (grid_cnn_arch.py)
 const REFINE_MARGIN = 0.25; // of the quad's extent, on each side
 const PAD_GRAY = 114;
 

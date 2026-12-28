@@ -9,7 +9,7 @@ export type Model = (input: Float32Array | Uint8Array, dims: number[]) => Promis
 export interface Models {
   digit: Model; // blank, 1-9
   digit16: Model; // blank, 1-16
-  corner: Model; // corners, turns, size
+  grid: Model; // corners, turns, size
 }
 
 type TensorClass = new (type: 'float32' | 'uint8', data: Float32Array | Uint8Array, dims: number[]) => Tensor;

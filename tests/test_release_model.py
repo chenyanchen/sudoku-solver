@@ -120,11 +120,11 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("failing", [None, "sudoku_labels.json", "sudoku16_labels.json"])
-def test_corner_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, failing):
-    canonical, old = tmp_path / "sudoku_corner_cnn.onnx", tmp_path / "previous.onnx"
+def test_grid_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, failing):
+    canonical, old = tmp_path / "sudoku_grid_cnn.onnx", tmp_path / "previous.onnx"
     old.write_bytes(b"old")
     canonical.symlink_to(old.name)
-    artifact = tmp_path / "sudoku_corner_cnn_20260922.1.onnx"
+    artifact = tmp_path / "sudoku_grid_cnn_20260922.1.onnx"
     run = SimpleNamespace(
         info=SimpleNamespace(run_id="run", experiment_id="exp"),
         data=SimpleNamespace(params={"version": "5.0.0"}, tags={}, metrics={"warp_iou": 0.99}),
@@ -140,7 +140,7 @@ def test_corner_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch,
         if "--checkpoint" in command:
             artifact.write_bytes(b"new")
             return SimpleNamespace(returncode=0)
-        assert kwargs["env"]["CORNER_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
+        assert kwargs["env"]["GRID_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
         labels = Path(command[command.index("--labels") + 1]).name
         if labels == failing:
             raise subprocess.CalledProcessError(1, command)
@@ -151,10 +151,10 @@ def test_corner_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch,
     monkeypatch.setattr(release_model.subprocess, "run", execute)
     if failing:
         with pytest.raises(subprocess.CalledProcessError):
-            release_model.release_corner_cnn("run", "20260922.1", {})
+            release_model.release_grid_cnn("run", "20260922.1", {})
         assert canonical.resolve() == old
         return
-    release_model.release_corner_cnn("run", "20260922.1", {})
+    release_model.release_grid_cnn("run", "20260922.1", {})
     assert canonical.resolve() == artifact and not old.exists()
     gates = json.loads(artifact.with_suffix(".meta.json").read_text())["release_gate"]
     assert [Path(gate["labels"]).name for gate in gates] == ["sudoku_labels.json", "sudoku16_labels.json"]

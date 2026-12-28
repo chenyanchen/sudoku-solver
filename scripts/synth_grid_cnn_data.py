@@ -1,4 +1,4 @@
-"""Render synthetic Sudoku images with exact grid corners and size for Corner CNN training.
+"""Render synthetic Sudoku images with exact grid corners and size for Grid CNN training.
 
 Each image is a grid (random line weights, colors, fonts, shading, highlights)
 on a page with the distractors real images have: keypads, neighbouring grids,
@@ -8,11 +8,12 @@ aligned, any crop); half are "photos" (page on a background, perspective,
 rotation, paper bend, uneven light, glare, moiré, blur, noise). Corners are the
 centres of the grid's outer lines, mapped through every geometric step.
 
-Most grids are 9x9, some 16x16 or 6x6. On some pages there is no Sudoku grid but
-a table with another number of rows or columns, text, or nothing (size 0).
+Most grids are 9x9, some 16x16 or 6x6; some are variants (jigsaw, killer, diagonal) or
+rows of separate tiles. On some pages there is no grid of these sizes but a Sudoku of
+another size, a board of colours, a table, text, or nothing (size 0).
 
 Usage:
-    uv run --extra ml python scripts/synth_corner_data.py --count 7000 --seed 5 --out data/assets/synth_corner_v4
+    uv run --extra ml python scripts/synth_grid_cnn_data.py --count 7000 --seed 6 --out data/assets/synth_corner_v5
 Writes <out>/images/*.jpg and <out>/labels.csv (the sudoku_corners.csv schema, plus the
 grid's `size` and `twin`: 1 with two whole grids on the page).
 """
@@ -48,8 +49,9 @@ FONT_NAMES = [
     "NotoSans-Regular", "NotoSans-Bold", "NotoSerif-Regular", "Ubuntu-R", "Ubuntu-B", "FreeSans", "FreeSerif",
     "Roboto-Regular", "Roboto-Bold",
 ]
-SIZE_SHARES = {9: 0.7, 16: 0.12, 6: 0.08, 0: 0.1}
+SIZE_SHARES = {9: 0.66, 16: 0.12, 6: 0.08, 0: 0.14}
 BOXES = {6: (3, 2), 9: (3, 3), 16: (4, 4)}  # columns and rows of a box
+OTHER_BOXES = {4: (2, 2), 8: (4, 2), 10: (5, 2), 12: (4, 3), 15: (5, 3)}  # sizes that are not read
 _FONT_EXTS = {".ttf", ".ttc", ".otf"}
 _SKIP_FONT_TOKENS = ("emoji", "symbol", "math", "dingbat", "webding", "wingding")
 
@@ -138,11 +140,78 @@ class Renderer:
         ink = self.color((200, 200, 205), 30) if dark else self.color(inks[self.rng.integers(len(inks))], 15)
         return {"paper": paper, "ink": ink, "dark": dark}
 
-    def draw_grid(self, page: np.ndarray, x0: float, y0: float, cell: float, st: dict, distractor: bool = False) -> None:
+    def jigsaw(self, n: int, bw: int, bh: int) -> np.ndarray:
+        """(n, n) region of each cell: the boxes, after cells changed places between neighbouring regions."""
+        regions = np.add.outer(np.arange(n) // bh * (n // bw), np.arange(n) // bw)
+
+        def whole(region: int) -> bool:
+            cells = {(int(a), int(b)) for a, b in zip(*np.nonzero(regions == region))}
+            stack = [cells.pop()]
+            while stack:
+                a, b = stack.pop()
+                for near in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                    if near in cells:
+                        cells.remove(near)
+                        stack.append(near)
+            return not cells
+
+        def touching(region: int, other: int) -> list[tuple[int, int]]:
+            """Cells of `region` beside a cell of `other`."""
+            padded = np.pad(regions == other, 1)
+            near = padded[2:, 1:-1] | padded[:-2, 1:-1] | padded[1:-1, 2:] | padded[1:-1, :-2]
+            return list(zip(*np.nonzero((regions == region) & near)))
+
+        for _ in range(12 * n):
+            one, two = self.rng.choice(n, 2, replace=False)
+            ours, theirs = touching(one, two), touching(two, one)
+            if not ours:
+                continue
+            a, b = ours[self.rng.integers(len(ours))], theirs[self.rng.integers(len(theirs))]
+            regions[a], regions[b] = two, one
+            if not (whole(one) and whole(two)):
+                regions[a], regions[b] = one, two
+        return regions
+
+    def cages(self, dr: ImageDraw.ImageDraw, x0: float, y0: float, cell: float, n: int, colour) -> None:
+        """Killer cages: dashed lines just inside groups of cells, a sum in each one's first cell."""
+        cage = np.full((n, n), -1)
+        for k, at in enumerate(self.rng.permutation(n * n)):
+            a, b = divmod(int(at), n)
+            for _ in range(int(self.rng.integers(1, 5))):
+                if not (0 <= a < n and 0 <= b < n) or cage[a, b] not in (-1, k):
+                    break
+                cage[a, b] = k
+                da, db = ((0, 1), (1, 0), (0, -1), (-1, 0))[self.rng.integers(4)]
+                a, b = a + da, b + db
+        inset, dash = cell * self.u(0.04, 0.1), cell * self.u(0.06, 0.14)
+        width = max(1, int(cell * self.u(0.015, 0.035)))
+        font = self.font(max(6, int(cell * self.u(0.18, 0.28))))
+        padded, seen = np.pad(cage, 1, constant_values=-1), set()
+        for a in range(n):
+            for b in range(n):
+                left, top, right, bottom = x0 + b * cell, y0 + a * cell, x0 + (b + 1) * cell, y0 + (a + 1) * cell
+                for da, db, (xa, ya, xb, yb) in (
+                    (-1, 0, (left, top + inset, right, top + inset)), (1, 0, (left, bottom - inset, right, bottom - inset)),
+                    (0, -1, (left + inset, top, left + inset, bottom)), (0, 1, (right - inset, top, right - inset, bottom)),
+                ):
+                    if padded[a + 1 + da, b + 1 + db] == cage[a, b]:
+                        continue
+                    for t in np.arange(0, cell, 2 * dash):
+                        e = min(t + dash, cell)
+                        dr.line([xa + (t if da else 0), ya + (t if db else 0), xa + (e if da else 0), ya + (e if db else 0)],
+                                fill=colour, width=width)
+                if cage[a, b] not in seen:
+                    seen.add(cage[a, b])
+                    dr.text((left + inset, top + inset), str(self.rng.integers(3, 35)), font=font, fill=colour)
+
+    def draw_grid(self, page: np.ndarray, x0: float, y0: float, cell: float, st: dict, distractor: bool = False,
+                  n: int | None = None) -> None:
         """Draw a grid whose outer line centres are at x0, y0 .. x0 + n cell."""
-        n = self.size
-        bw, bh = BOXES[n]
+        n = n or self.size
+        bw, bh = {**BOXES, **OTHER_BOXES}[n]
         r, s = self.rng, 4  # supersampling shift for anti-aliased lines
+        kind = r.choice(["plain", "jigsaw", "killer", "tiles", "diagonal"], p=[0.68, 0.13, 0.1, 0.06, 0.03])
+        regions = self.jigsaw(n, bw, bh) if kind == "jigsaw" else None
         thin = max(1.0, cell * self.u(0.015, 0.05))
         thick = thin * self.u(1.0, 3.5) if self.p(0.85) else thin
         outer = thick * self.u(1.0, 1.8)
@@ -156,7 +225,13 @@ class Renderer:
 
         tint = self.color(st["ink"], 0)
         mix = lambda a: tuple(int(t * a + p * (1 - a)) for t, p in zip(tint, st["paper"]))
-        if self.p(0.25):  # alternating box shading
+        if regions is not None and self.p(0.6):  # a colour for each region
+            strength = self.u(0.1, 0.6)
+            colours = [tuple(int(v * strength + p * (1 - strength)) for v, p in zip(r.integers(40, 256, 3), st["paper"]))
+                       for _ in range(n)]
+            for (row, col), region in np.ndenumerate(regions):
+                box(col, row, col + 1, row + 1, colours[region])
+        elif self.p(0.25):  # alternating box shading
             shade = mix(self.u(0.06, 0.18))
             for by in range(n // bh):
                 for bx in range(n // bw):
@@ -176,25 +251,51 @@ class Renderer:
             cv2.line(page, (int(p[0] * 2 ** s), int(p[1] * 2 ** s)), (int(q[0] * 2 ** s), int(q[1] * 2 ** s)),
                      colour[::-1] if False else colour, max(1, int(round(w))), cv2.LINE_AA, s)
 
-        for k in range(n + 1):
+        for k in range(n + 1 if kind != "tiles" else 0):
             ext = outer / 2 if k in (0, n) else 0
             for step, vertical in ((bw, True), (bh, False)):
-                w = outer if k in (0, n) else thick if k % step == 0 else thin
-                colour = st["ink"] if k % step == 0 else thin_ink
+                bold = k % (step if regions is None else n) == 0
+                w = outer if k in (0, n) else thick if bold else thin
+                colour = st["ink"] if bold else thin_ink
                 if vertical:
                     line((x0 + k * cell, y0 - ext), (x0 + k * cell, y0 + n * cell + ext), w, colour)
                 else:
                     line((x0 - ext, y0 + k * cell), (x0 + n * cell + ext, y0 + k * cell), w, colour)
 
+        if regions is not None:
+            for k in range(1, n):
+                for i in range(n):
+                    if regions[i, k - 1] != regions[i, k]:
+                        line((x0 + k * cell, y0 + i * cell), (x0 + k * cell, y0 + (i + 1) * cell), max(thick, 2 * thin), st["ink"])
+                    if regions[k - 1, i] != regions[k, i]:
+                        line((x0 + i * cell, y0 + k * cell), (x0 + (i + 1) * cell, y0 + k * cell), max(thick, 2 * thin), st["ink"])
+        if kind == "diagonal":
+            line((x0, y0), (x0 + n * cell, y0 + n * cell), thick, thin_ink)
+            line((x0 + n * cell, y0), (x0, y0 + n * cell), thick, thin_ink)
+
         # Digits.
         img = Image.fromarray(page)
         dr = ImageDraw.Draw(img)
+        if kind == "tiles":  # no lines: the grid's edge is the outer tiles'
+            gap, radius, fill = cell * self.u(0.02, 0.09), cell * self.u(0, 0.3), mix(self.u(0.08, 0.3))
+            wide = gap * self.u(1, 3)  # between boxes
+            for rr in range(n):
+                for cc in range(n):
+                    edges = [cc % bw == 0 and cc > 0, rr % bh == 0 and rr > 0, (cc + 1) % bw == 0 and cc + 1 < n,
+                             (rr + 1) % bh == 0 and rr + 1 < n]
+                    inner = [0 if at_edge else (wide if box_edge else gap) / 2 for at_edge, box_edge in zip(
+                        (cc == 0, rr == 0, cc == n - 1, rr == n - 1), edges)]
+                    dr.rounded_rectangle([x0 + cc * cell + inner[0], y0 + rr * cell + inner[1],
+                                          x0 + (cc + 1) * cell - inner[2], y0 + (rr + 1) * cell - inner[3]],
+                                         radius=radius, fill=fill)
+        elif kind == "killer":
+            self.cages(dr, x0, y0, cell, n, thin_ink)
         fpath = self.fonts[r.integers(len(self.fonts))] if self.fonts else None
         size = max(6, int(cell * self.u(0.45, 0.8)))
         f = self.font(size, fpath)
         given_ink = st["ink"] if self.p(0.6) else self.color((20, 20, 20) if not st["dark"] else (230, 230, 230), 10)
         user_ink = self.color((40, 90, 210), 25)
-        density = self.u(0.22, 0.85 if self.p(0.3) else 0.5)
+        density = self.u(0, 0.3) if kind == "killer" else self.u(0.22, 0.85 if self.p(0.3) else 0.5)
         letters = n == 16 and self.p(0.7)  # else 10 to 16 are written out
         for rr in range(n):
             for cc in range(n):
@@ -216,13 +317,29 @@ class Renderer:
         page[:] = np.asarray(img)
 
     def draw_other(self, page: np.ndarray, x0: float, y0: float, g: float, st: dict) -> None:
-        """No Sudoku grid within g x g from x0, y0: a table of another shape, text, or nothing."""
+        """No grid to read within g x g from x0, y0: another size, a board of colours, a table, text, or nothing."""
         r = self.rng
-        kind = r.choice(["table", "table", "text", "nothing"])
+        kind = r.choice(["size", "colours", "table", "table", "text", "nothing"], p=[0.25, 0.15, 0.15, 0.15, 0.15, 0.15])
+        if kind == "size":
+            n = int(r.choice(list(OTHER_BOXES), p=[0.1, 0.15, 0.2, 0.45, 0.1]))
+            self.draw_grid(page, x0, y0, g / n, st, n=n)
+            return
         img = Image.fromarray(page)
         dr = ImageDraw.Draw(img)
         if kind == "text":
             self.text_block(dr, x0, y0, g, g, st["ink"], g * self.u(0.05, 0.12))
+        elif kind == "colours":  # a queens puzzle: regions of colours, hardly a sign in the cells
+            n = int(r.integers(6, 12))
+            cell, gap = g / n, g / n * self.u(0, 0.08)
+            seeds, colours = r.random((n, 2)) * n, [tuple(int(v) for v in r.integers(40, 256, 3)) for _ in range(n)]
+            for i in range(n):
+                for j in range(n):
+                    region = int(np.abs(seeds - [i + 0.5, j + 0.5]).sum(1).argmin())
+                    at = [x0 + j * cell + gap, y0 + i * cell + gap, x0 + (j + 1) * cell - gap, y0 + (i + 1) * cell - gap]
+                    dr.rounded_rectangle(at, radius=gap * 2, fill=colours[region], outline=None if gap > 1 else st["ink"])
+                    if r.random() < 0.06:
+                        dr.text((x0 + (j + 0.5) * cell, y0 + (i + 0.5) * cell), "x", font=self.font(int(cell * 0.6)),
+                                fill=st["ink"], anchor="mm")
         elif kind == "table":
             while True:
                 cols, rows = int(r.integers(2, 21)), int(r.integers(2, 21))
@@ -264,7 +381,7 @@ class Renderer:
         tight = self.p(0.1)
         ml, mr, mt, mb = ((self.u(0, 0.02) * g for _ in range(4)) if tight
                           else (self.u(0.03, 1.2) * g for _ in range(4)))
-        # "box": a 3x3 keypad beside the grid, the size of a few cells; Corner CNN
+        # "box": a 3x3 keypad beside the grid, the size of a few cells; Grid CNN
         # placed corners on such keypads, which look like the grid's 3x3 boxes.
         keypad = None if tight or not self.p(0.5) else r.choice(["right", "below", "row", "box", "rows"])
         if keypad == "right":

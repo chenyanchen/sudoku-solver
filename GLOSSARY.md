@@ -59,12 +59,12 @@ Two equal **givens** in one row, column or box. The site marks them for the uplo
 The whole way from an image to a **reading**. It ends there: solving comes after it and never chooses, scores or changes a reading.
 _Avoid_: OCR, detection; recognition for reading the digits alone
 
-**Corner CNN**:
-The model that finds the **grid** in an image: its **corners** in **reading order** and its **size**, or that there is none.
-_Avoid_: detector, grid CNN
+**Grid CNN**:
+The model that finds the **grid** in an image: its **corners** in **reading order** and its **size**, or that there is none. One model finds grids of every size.
+_Avoid_: detector, Corner CNN (corners are only a part of what it finds)
 
 **Digit CNN**:
-The model that reads the cells of a **grid** found by the **Corner CNN**: a **digit** or a **blank** for each. There is one for 9×9 and one for 16×16.
+The model that reads the cells of a **grid** found by the **Grid CNN**: a **digit** or a **blank** for each. There is one for 9×9 and one for 16×16.
 _Avoid_: OCR, OCR model, CNN (both models are CNNs)
 
 **Corners**:

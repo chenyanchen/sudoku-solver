@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import archive_uploads, sync_data, synth_16x16_grids, synth_corner_data
+from scripts import archive_uploads, sync_data, synth_16x16_grids, synth_grid_cnn_data
 
 
 class FakeLake:
@@ -179,7 +179,7 @@ def test_colab_font_discovery_finds_nested_linux_fonts(tmp_path):
     good.write_bytes(sample.read_bytes())
     held_out.write_bytes(sample.read_bytes())
 
-    corner_fonts = synth_corner_data.find_fonts(font_dirs=[tmp_path / "usr_fonts"])
+    corner_fonts = synth_grid_cnn_data.find_fonts(font_dirs=[tmp_path / "usr_fonts"])
     assert good in corner_fonts
 
     linux_16_fonts = synth_16x16_grids._discover_linux_fonts((tmp_path / "usr_fonts",))

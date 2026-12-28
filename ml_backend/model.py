@@ -10,7 +10,7 @@ from .config import (
     REPO_ROOT,
     current_release_versions,
     get_digit_cnn,
-    get_corner_cnn,
+    get_grid_cnn,
     get_ls_access_token,
     get_ls_url,
     validate_backend_model_env,
@@ -27,7 +27,7 @@ class SudokuMLBackend(LabelStudioMLBase):
         super().__init__(**kwargs)
         validate_backend_model_env()
         self.repo_root = REPO_ROOT
-        self.corner_cnn = get_corner_cnn()
+        self.grid_cnn = get_grid_cnn()
         self.digit_cnn = get_digit_cnn()
         self.model_version = self._compute_model_version()
 
@@ -50,10 +50,10 @@ class SudokuMLBackend(LabelStudioMLBase):
                 continue
 
             if is_keypoints_project(self.parsed_label_config):
-                result, score = predict_corners(image, self.parsed_label_config, self.corner_cnn)
+                result, score = predict_corners(image, self.parsed_label_config, self.grid_cnn)
             else:
                 result, score = predict_digits(
-                    image, self.parsed_label_config, self.corner_cnn, self.digit_cnn
+                    image, self.parsed_label_config, self.grid_cnn, self.digit_cnn
                 )
             predictions.append({"result": result, "score": score})
 

@@ -1,4 +1,4 @@
-"""Train the Corner CNN: a sudoku grid's corners, which way up it is, and its size (0: no grid).
+"""Train the Grid CNN: a sudoku grid's corners, which way up it is, and its size (0: no grid).
 
 Trains on the reviewed corners in data/labels/sudoku_corners.csv and the source
 images under data/raw/images/ (including the gitignored local/). Corner labels
@@ -6,7 +6,7 @@ start at the grid's top left as it is read, so they give its turns too; what
 lies beside the grid in the same images shows what is no grid.
 
 Usage:
-    uv run --extra ml python scripts/train_corner_cnn.py [--version X.Y.Z]
+    uv run --extra ml python scripts/train_grid_cnn.py [--version X.Y.Z]
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.corner_cnn_arch import SIZES
-from backend.cv.corner_cnn import crop_around, image_order
+from backend.cv.grid_cnn_arch import SIZES
+from backend.cv.grid_cnn import crop_around, image_order
 from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
 from scripts._provenance import file_sha256, file_sha256_many, git_state
 from scripts._tracking import use_repo_mlruns
@@ -61,6 +61,7 @@ MIN_BESIDE = 0.12  # smallest part of an image that shows what lies beside its g
 MORE_GRIDS = {"paper-booklet-easy-1-angle.webp", "upload-317be342.jpg", "upload-5da866f1.jpg"}  # beside their grid lies another
 SYNTH_VAL_EVERY = 30  # synthetic images held out for val: the real ones have hardly any 16x16
 VIEW_WEIGHT = 0.5  # of the turns and size losses, next to the corners
+PLACES_WEIGHT = 2.0  # of where positions are, next to whether they are inside
 
 
 @dataclass(frozen=True)
@@ -252,7 +253,7 @@ def split_dataset(samples, labels_path: Path, val_ratio: float, seed: int):
 
 
 def load_synthetic(synth_dir: Path) -> list[Sample]:
-    """scripts/synth_corner_data.py output."""
+    """scripts/synth_grid_cnn_data.py output."""
     with (synth_dir / "labels.csv").open(newline="") as stream:
         views = {row["image"]: (int(row["size"]), row["twin"] == "1") for row in csv.DictReader(stream)}
     return [Sample(synth_dir / "images" / name, corners, *views[name])
@@ -301,7 +302,7 @@ def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tu
 
 
 class CornerDataset:
-    """PyTorch Dataset for the Corner CNN; images are letterboxed once and cached.
+    """PyTorch Dataset for the Grid CNN; images are letterboxed once and cached.
 
     `close(i)` says which samples are cached as close_view(), drawn from `rng`.
     With `beside`, samples are what lies beside their grids instead: no grid.
@@ -353,9 +354,15 @@ class CornerDataset:
         self.impl = _Impl()
 
 
+def memory_format(device):
+    """Channels last on CUDA, where that and `amp` halve a step's time on a T4; MPS cannot train with it."""
+    torch, _, _ = _import_torch()
+    return torch.channels_last if torch.device(device).type == "cuda" else torch.preserve_format
+
+
 def to_input(images, device):
     """uint8 batch -> float32 in [0, 1] on the device."""
-    return images.to(device).float() / 255.0
+    return images.to(device, memory_format=memory_format(device)).float() / 255.0
 
 
 def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = False):
@@ -366,7 +373,7 @@ def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = F
     torch, _, _ = _import_torch()
 
     with torch.autocast(images.device.type, dtype=torch.float16, enabled=amp):
-        outputs = model.logits(images)
+        *outputs, places = model.logits(images)
     heatmaps, turn_logits, size_logits = (output.float() for output in outputs)
     per_image, predicted = heatmap_loss(heatmaps, corners, sigma)
     has_grid = (sizes != 0).to(per_image.dtype)
@@ -375,7 +382,49 @@ def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = F
     turn_loss = (entropy(turn_logits, turns.clamp_min(0), reduction="none") * told).sum() / told.sum().clamp_min(1)
     loss = (per_image * has_grid).sum() / has_grid.sum().clamp_min(1)
     loss = loss + VIEW_WEIGHT * (turn_loss + entropy(size_logits, sizes))
+    if places is not None:
+        loss = loss + places_loss(places, corners, turns, sizes)
     return loss, predicted, turn_logits.argmax(1), size_logits.argmax(1)
+
+
+def places_loss(places, corners, turns, sizes):
+    """How wrong the positions are about being in the grid, and those in it about where.
+
+    places: (N, 3, H, W), logit of being inside, place along the reader's rows and columns.
+    Where the image does not tell its turns (mirrored) only the first counts.
+    """
+    torch, _, _ = _import_torch()
+    n, _, h, w = places.shape
+    ys, xs = torch.meshgrid((torch.arange(h, device=places.device) + 0.5) / h,
+                            (torch.arange(w, device=places.device) + 0.5) / w, indexing="ij")
+    order = (torch.arange(4, device=turns.device)[None] + turns.clamp_min(0)[:, None]) % 4
+    quads = corners.view(n, 4, 2).gather(1, order[..., None].expand(-1, -1, 2))
+    u, v = places_in(quads, xs, ys)
+    inside = ((u > 0) & (u < 1) & (v > 0) & (v < 1) & (sizes != 0)[:, None, None]).to(places.dtype)
+    told = inside * (turns >= 0)[:, None, None]
+    off = (places[:, 1] - u).abs() + (places[:, 2] - v).abs()
+    seen = torch.nn.functional.binary_cross_entropy_with_logits(places[:, 0], inside)
+    return seen + PLACES_WEIGHT * (off * told).sum() / told.sum().clamp_min(1)
+
+
+def places_in(quads, xs, ys):
+    """Where image points are in the unit square whose corners `quads` (N, 4, 2; TL, TR, BR, BL) show."""
+    torch, _, _ = _import_torch()
+    x, y = quads.unbind(-1)
+    sx, sy = x[:, 0] - x[:, 1] + x[:, 2] - x[:, 3], y[:, 0] - y[:, 1] + y[:, 2] - y[:, 3]
+    x1, x2, y1, y2 = x[:, 1] - x[:, 2], x[:, 3] - x[:, 2], y[:, 1] - y[:, 2], y[:, 3] - y[:, 2]
+    det = x1 * y2 - x2 * y1
+    det = torch.where(det.abs() < 1e-6, torch.full_like(det, 1e-6), det)
+    g, k = (sx * y2 - x2 * sy) / det, (x1 * sy - sx * y1) / det
+    one = torch.ones_like(g)
+    # The square to the quad, by columns; its inverse up to scale is their cross products.
+    a = torch.stack([x[:, 1] - x[:, 0] + g * x[:, 1], y[:, 1] - y[:, 0] + g * y[:, 1], g], 1)
+    b = torch.stack([x[:, 3] - x[:, 0] + k * x[:, 3], y[:, 3] - y[:, 0] + k * y[:, 3], k], 1)
+    c = torch.stack([x[:, 0], y[:, 0], one], 1)
+    rows = [torch.linalg.cross(b, c), torch.linalg.cross(c, a), torch.linalg.cross(a, b)]
+    u, v, scale = (r[:, 0, None, None] * xs + r[:, 1, None, None] * ys + r[:, 2, None, None] for r in rows)
+    scale = torch.where(scale.abs() < 1e-6, torch.full_like(scale, 1e-6), scale)
+    return u / scale, v / scale
 
 
 def heatmap_loss(heatmaps, targets, sigma: float):
@@ -385,7 +434,7 @@ def heatmap_loss(heatmaps, targets, sigma: float):
     corners returned are the ones the exported model gives.
     """
     torch, _, _ = _import_torch()
-    from backend.cv.corner_cnn_arch import peak_argmax, soft_argmax
+    from backend.cv.grid_cnn_arch import peak_argmax, soft_argmax
 
     coords, prob = soft_argmax(heatmaps)
     n, k, h, w = prob.shape
@@ -441,15 +490,15 @@ def compute_metrics(pred: np.ndarray, target: np.ndarray, size: int = INPUT_SIZE
 # ---------------------------------------------------------------------------
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the Corner CNN")
-    parser.add_argument("--arch", default="heatmap", help="heatmap or tiny_<w4>-<w8>-<w16>-<w32> (corner_cnn_arch)")
+    parser = argparse.ArgumentParser(description="Train the Grid CNN")
+    parser.add_argument("--arch", default="heatmap", help="heatmap or tiny_<w4>-<w8>-<w16>-<w32> (grid_cnn_arch)")
     parser.add_argument("--input-size", type=int, default=INPUT_SIZE, help="Letterboxed input side, a multiple of 32")
     parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True,
                         help="ImageNet weights for the MobileNetV3 archs (tiny_ always trains from scratch)")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS, help="Groups the val split by puzzle")
     parser.add_argument("--synth", type=Path, default=None,
-                        help="Synthetic data from scripts/synth_corner_data.py, added to training only")
+                        help="Synthetic data from scripts/synth_grid_cnn_data.py, added to training only")
     parser.add_argument("--real-repeat", type=int, default=10, help="Real training images per epoch, as copies")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -514,8 +563,9 @@ def main() -> int:
         val_sets["synth"] = CornerDataset(synth_val, augment=False, size=size, close=lambda i: i % 2, rng=rng).impl
     val_loaders = {name: DataLoader(data, batch_size=args.batch_size) for name, data in val_sets.items()}
 
-    from backend.cv.corner_cnn_arch import create_corner_model
-    model = create_corner_model(args.arch, pretrained=args.pretrained).to(device)
+    from backend.cv.grid_cnn_arch import create_corner_model
+    model = create_corner_model(args.arch, pretrained=args.pretrained)
+    model = model.to(device, memory_format=memory_format(device))
     head = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
 
     # Phase 1: freeze backbone
@@ -529,7 +579,7 @@ def main() -> int:
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
 
-    use_repo_mlruns("sudoku-corner-cnn")
+    use_repo_mlruns("sudoku-grid-cnn")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "arch": args.arch,
@@ -659,7 +709,7 @@ def main() -> int:
         mlflow.log_metrics({"best_score": best_score, "best_epoch": best_state["epoch"]})
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            pt_path = Path(tmpdir) / f"sudoku_corner_cnn_v{args.version}.pt"
+            pt_path = Path(tmpdir) / f"sudoku_grid_cnn_v{args.version}.pt"
             torch.save(best_state, pt_path)
             mlflow.log_artifact(str(pt_path))
 
