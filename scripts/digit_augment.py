@@ -44,7 +44,7 @@ def augmented(sample: GridSample, other: np.ndarray, rng: np.random.Generator) -
     size = len(sample.labels)
     labels = sample.labels.astype(np.int64).copy()
     grid = _corners_off(sample.warp, rng) if rng.random() < 0.8 else sample.warp[PAD:-PAD, PAD:-PAD].copy()
-    if rng.random() < 0.12:
+    if rng.random() < 0.2:
         labels = _cover(grid, labels, other, rng)
     if rng.random() < 0.15:
         _decorate(grid, labels, other, rng)
@@ -54,7 +54,7 @@ def augmented(sample: GridSample, other: np.ndarray, rng: np.random.Generator) -
     cells = extract_cells(grid, size).copy()
     if rng.random() < 0.15:
         _note_digits(cells, labels.ravel(), rng)
-    if rng.random() < 0.2:
+    if rng.random() < 0.3:
         cells = _smaller_font(cells, rng)
     if rng.random() < 0.3:
         _mark_cells(cells, labels.ravel(), rng)
@@ -85,6 +85,8 @@ def _cover(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.rand
     window = cv2.resize(other[oy : oy + side, ox : ox + side], (w, h), interpolation=cv2.INTER_AREA)
     if rng.random() < 0.4:
         window = cv2.GaussianBlur(window, (0, 0), rng.uniform(1, 6))
+    if rng.random() < 0.3:  # a floating button or a video, dark on a light page
+        window = (window * rng.uniform(0.15, 0.5)).astype(np.uint8)
     x0, y0, x1, y1 = max(x, 0), max(y, 0), min(x + w, n), min(y + h, n)
     covered = np.zeros((n, n), np.uint8)
     if rng.random() < 0.15:  # the image ends here: a corner of the grid is cut off
@@ -93,12 +95,18 @@ def _cover(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.rand
         cv2.fillConvexPoly(covered, (cut + corner).astype(np.int32), 1)
         page = np.full_like(grid, rng.choice([0, 114, 255]))
     else:
-        covered[y0:y1, x0:x1] = 1
+        r = int(min(w, h) * rng.uniform(0.1, 0.5)) if rng.random() < 0.5 else 0  # of its round corners
+        shape = np.zeros((h, w), np.uint8)
+        cv2.rectangle(shape, (r, 0), (w - 1 - r, h - 1), 1, -1)
+        cv2.rectangle(shape, (0, r), (w - 1, h - 1 - r), 1, -1)
+        for cy, cx in ((cy, cx) for cy in (r, h - 1 - r) for cx in (r, w - 1 - r)):
+            cv2.circle(shape, (cx, cy), r, 1, -1)
+        covered[y0:y1, x0:x1] = shape[y0 - y : y1 - y, x0 - x : x1 - x]
         page = grid.copy()
         page[y0:y1, x0:x1] = window[y0 - y : y1 - y, x0 - x : x1 - x]
     seen = _strokes_left(grid, covered, labels)
     np.copyto(grid, page, where=covered[..., None] > 0)
-    return np.where((labels == 0) | (seen > 0.5), labels, np.where(seen < 0.1, 0, IGNORED))
+    return np.where((labels == 0) | (seen > 0.45), labels, np.where(seen < 0.1, 0, IGNORED))
 
 
 def _strokes_left(grid: np.ndarray, covered: np.ndarray, labels: np.ndarray) -> np.ndarray:
@@ -128,7 +136,14 @@ def _decorate(grid: np.ndarray, labels: np.ndarray, other: np.ndarray, rng: np.r
         side = int(rng.integers(5, 16))
         oy, ox = int(rng.integers(0, other.shape[0] - side)), int(rng.integers(0, other.shape[1] - side))
         thing = cv2.resize(other[oy : oy + side, ox : ox + side], (w, h), interpolation=cv2.INTER_CUBIC).astype(np.float32)
+        if rng.random() < 0.5:  # of the board's own colour, like a shell in the sand
+            thing += np.median(grid[y : y + h, x : x + w], axis=(0, 1)) - thing.mean((0, 1))
         thing += rng.normal(0, rng.uniform(0, 40), 3) + np.linspace(-1, 1, h)[:, None, None] * rng.uniform(-60, 60)
+        if rng.random() < 0.6:  # ribs that fan out from its edge, or rings around a point in it
+            ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+            from_y, from_x = ys - h * rng.uniform(-0.2, 1.2), xs - w * rng.uniform(-0.2, 1.2)
+            along = np.arctan2(from_y, from_x) * rng.uniform(8, 20) if rng.random() < 0.5 else np.hypot(from_y, from_x) * rng.uniform(0.8, 2)
+            thing += np.sin(along)[..., None] * rng.uniform(15, 70)
         shape = np.zeros((h, w), np.float32)
         cv2.ellipse(shape, (w // 2, h // 2), (max(2, w // 2 - 1), max(2, h // 2 - 1)), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
         shape = cv2.GaussianBlur(shape, (0, 0), rng.uniform(0.3, 1.5))[..., None]
@@ -201,9 +216,13 @@ def _highlight(grid: np.ndarray, size: int, rng: np.random.Generator) -> None:
 
 
 def _smaller_font(cells: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """The same layout with everything in the cells smaller, pencil marks too."""
+    """The same layout with everything in the cells smaller, pencil marks too.
+
+    So small that givens get the size other grids' pencil marks have: what tells
+    them apart is the size next to the rest of the grid.
+    """
     n = cells.shape[1]
-    side = int(rng.integers(round(n * 0.55), round(n * 0.9)))
+    side = int(rng.integers(round(n * 0.35), round(n * 0.9)))
     before = (n - side) // 2
     after = n - side - before
     return np.stack([
