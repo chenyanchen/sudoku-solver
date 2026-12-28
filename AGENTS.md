@@ -2,7 +2,7 @@
 
 Sudoku solver that reads a puzzle from an image (FastAPI web app, macOS screen overlay, Label Studio ML Backend). Python 3.13, `uv`. No linter or formatter is configured.
 
-Pipeline: **Corner CNN (corners, way up, size) → warp 50 px per cell → `backend/cv/digits.read_digits()` (OCR) → givens → solve → display**
+Pipeline: **Corner CNN (corners, way up, size) → warp 50 px per cell → `backend/cv/digits.read_digits()` (Digit CNN) → givens → solve → display**
 
 Use the exact domain terms in `GLOSSARY.md` (`Corner CNN`, `Digit CNN`, `recognition`, `givens`, `reading`, `exact reading`, `misread`, `unique puzzle`, `ambiguous`, `unsolvable`, `release gate`, `test set`; not `OCR`). `README.md` is partly outdated—trust the code and this file over it.
 
@@ -13,14 +13,14 @@ uv sync --extra dev          # pytest + labeling deps; other extras: ml, labelin
 export DIGIT_CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx   # required by web app, monitors, tests
 
 uv run pytest                                  # all tests (ml tests skipped without --extra ml)
-uv run pytest tests/test_digits.py -k <name> # single test
+uv run pytest tests/test_digits.py -k <name>   # single test
 uv run uvicorn backend.main:app --reload       # local web app (http://localhost:8000)
 uv run --extra screen python -m screen_monitor --debug
 CORNER_CNN_MODEL_PATH=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling python -m ml_backend --port 9090
 cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX recognizer bundle
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run --extra data python scripts/sync_data.py status --split train   # data lake sync, private Hugging Face dataset (train/testset/uploads/assets/<dir>)
-uv run python scripts/colab_train.py --version <x.y.z>       # OCR (--model corner-cnn: Corner CNN): Colab CLI runtime, 3 random seeds, download, always stops; then gate here
+uv run python scripts/colab_train.py --version <x.y.z>       # Digit CNN (--model corner-cnn: Corner CNN): Colab CLI runtime, 3 random seeds, download, always stops; then gate here
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
@@ -28,8 +28,8 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 ## Architecture & Invariants
 
 - **Recognition and solving are decoupled**: a reading is right when its givens are the ones in the image. Whether they have a solution is asked afterwards (`solve_givens`) and never chooses, scores or changes a reading. The solver may only point out repeated givens (`conflicts`), for the uploader to fix. Do not bring back a "unique solution" check into recognition, its training or its gate.
-- **Single OCR path (`backend/cv/digits.py`)**: Shared by all front ends, training, and eval. Training and inference must share the cell preprocessing and the architectures in `backend/cv/digit_cnn_arch.py` and `backend/cv/corner_cnn_arch.py`.
-- **Reading an image (`backend/api/routes.py: read_image`)**: images larger than `MAX_READ_SIDE` (2560px) scale down, then `CornerCnn.find` looks at the whole image and at a crop around the corners it found. It returns the corners in **reading order** (the reader's top left first, however the photo is turned) and the size: 9 or 16 is warped and read by that size's OCR model; 0 (no grid) and 6 (known to the model, not supported yet) are not read. No OpenCV detection and no second attempt. OpenCV contours (`backend/cv/grid_detector.py`) remain for `screen_monitor/` and as proposals in labeling.
+- **One way to read digits (`backend/cv/digits.py`)**: Shared by all front ends, training, and eval. Training and inference must share the cell preprocessing and the architectures in `backend/cv/digit_cnn_arch.py` and `backend/cv/corner_cnn_arch.py`.
+- **Reading an image (`backend/api/routes.py: read_image`)**: images larger than `MAX_READ_SIDE` (2560px) scale down, then `CornerCnn.find` looks at the whole image and at a crop around the corners it found. It returns the corners in **reading order** (the reader's top left first, however the photo is turned) and the size: 9 or 16 is warped and read by that size's Digit CNN; 0 (no grid) and 6 (known to the model, not supported yet) are not read. No OpenCV detection and no second attempt. OpenCV contours (`backend/cv/grid_detector.py`) remain for `screen_monitor/` and as proposals in labeling.
 - **Solver (`backend/solver/backtracking.py`)**: 9×9 and 16×16 with a 100K-node budget (budget exhaustion counts as non-unique). Ambiguous puzzles still return a solution plus `undetermined` cells.
 - **Web & deployment**:
   - **Browser recognition (`recognizer/`)**: TypeScript/WASM/ONNX port of `read_image` + `solver.ts` bundled into `static/recognizer/`. `frontend/app.js` runs recognition & solving in a module Web Worker and uploads readings/corrections to the Cloudflare Worker (`worker/`).
@@ -50,5 +50,4 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 ## Key Environment Variables
 
 - `DIGIT_CNN_MODEL_PATH`: **required** for web app, tests, and monitors.
-- `DIGIT_CNN_16X16_MODEL_PATH`, `CORNER_CNN_MODEL_PATH`: web overrides (default to `models/releases/` symlinks).
-- `CORNER_CNN_MODEL_PATH`: **required** by `ml_backend/` (needs `.meta.json` sidecars alongside models).
+- `DIGIT_CNN_16X16_MODEL_PATH`, `CORNER_CNN_MODEL_PATH`: overrides (default to the `models/releases/` symlinks). `ml_backend/` **requires** `CORNER_CNN_MODEL_PATH` (and `.meta.json` sidecars alongside its models).

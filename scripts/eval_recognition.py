@@ -162,9 +162,9 @@ def main() -> int:
         try:
             corners = corners_by_name[image_path.name] if args.detector == "gt" else None
             warped = load_warped_grid(image_path, corners, len(truth))
-            cnn_grid = read_digits(digit_cnn, warped, warped.shape[0] // CELL_PX).grid
-            cnn_m = evaluate_single_grid(cnn_grid, truth)
-            cnn_m["predicted"] = cnn_grid
+            grid = read_digits(digit_cnn, warped, warped.shape[0] // CELL_PX).grid
+            m = evaluate_single_grid(grid, truth)
+            m["predicted"] = grid
         except (ValueError, FileNotFoundError, KeyError) as exc:
             m = evaluate_single_grid([[0] * len(truth) for _ in truth], truth)
             m["error"] = str(exc)

@@ -1,4 +1,4 @@
-"""Train an OCR model (9x9 or 16x16) or the Corner CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train a Digit CNN (9x9 or 16x16) or the Corner CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -55,8 +55,8 @@ from scripts.sync_data import hf_token  # noqa: E402
 REPO_URL = "https://github.com/chenyanchen/sudoku-solver.git"
 REMOTE_REPO = "/content/sudoku-solver"
 REMOTE_OUT = "/content/out"
-# Colab images ship torch with CUDA; these are the rest of the `ml` extra the
-# digits need (ultralytics/optuna/lightning are not used by train_digit_cnn.py).
+# Colab images ship torch with CUDA; these are the rest of the `ml` extra that
+# training needs (ultralytics/optuna/lightning are not used by train_digit_cnn.py).
 REMOTE_DEPS = "huggingface_hub>=1.0 timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
@@ -83,17 +83,17 @@ class Kind:
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
     "digit-cnn": Kind("sudoku-digit-cnn", "scripts/train_digit_cnn.py",
-                "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05),
+                      "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05),
     # Digits from the real 9x9 grids, letters from synthetic ones (scripts/synth_16x16_grids.py).
     "digit-cnn-16x16": Kind("sudoku-digit-cnn-16x16",
-                  "scripts/train_digit_cnn.py --num-classes 17 --repeats 1"
-                  f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
-                  "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 30, 30, 0.1,
-                  ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
+                            "scripts/train_digit_cnn.py --num-classes 17 --repeats 1"
+                            f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
+                            "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 30, 30, 0.1,
+                            ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
     "corner-cnn": Kind("sudoku-corner-cnn",
-                   f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
-                   "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
-                   ("train", SYNTH_CORNER)),
+                       f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
+                       "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
+                       ("train", SYNTH_CORNER)),
 }
 
 
@@ -408,7 +408,7 @@ def main() -> int:
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
                         help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (others)")
-    parser.add_argument("--arch", help="Another architecture than the training script's default (see model_arch.py, corner_cnn_arch.py)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()

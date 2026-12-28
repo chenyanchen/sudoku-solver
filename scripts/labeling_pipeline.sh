@@ -8,8 +8,8 @@
 #   ./scripts/labeling_pipeline.sh release     # Export a versioned release from MLflow
 #
 # Environment variables:
-#   DIGIT_CNN_MODEL_PATH        (required for backend)
-#   CORNER_CNN_MODEL_PATH      (required for backend)
+#   DIGIT_CNN_MODEL_PATH    (required for backend)
+#   CORNER_CNN_MODEL_PATH   (required for backend)
 
 set -euo pipefail
 
@@ -70,8 +70,8 @@ Workflow:
   6. Review metrics: mlflow ui --port 5000 --backend-store-uri mlruns
 
 Environment variables:
-  DIGIT_CNN_MODEL_PATH      (required for backend)
-  CORNER_CNN_MODEL_PATH    (required for backend)
+  DIGIT_CNN_MODEL_PATH   (required for backend)
+  CORNER_CNN_MODEL_PATH  (required for backend)
 USAGE
     ;;
 esac

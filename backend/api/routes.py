@@ -26,7 +26,7 @@ from ..models.schemas import (
 )
 from ..cv.digit_cnn import DigitCnn
 from ..cv.digits import DigitReading, read_digits
-from ..solver.backtracking import SudokuSolver, conflicts, is_grid, is_valid_grid, solve_givens
+from ..solver.backtracking import AMBIGUOUS, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
 
 router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
