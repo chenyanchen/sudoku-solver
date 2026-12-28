@@ -84,11 +84,11 @@ KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
     "digit-cnn": Kind("sudoku-digit-cnn", "scripts/train_digit_cnn.py",
                       "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05),
-    # Digits from the real 9x9 grids, letters from synthetic ones (scripts/synth_16x16_grids.py).
+    # Reads both sizes: real 9x9 grids, and synthetic 16x16 ones for the letters (scripts/synth_16x16_grids.py).
     "digit-cnn-16x16": Kind("sudoku-digit-cnn-16x16",
-                            "scripts/train_digit_cnn.py --num-classes 17 --repeats 1"
+                            "scripts/train_digit_cnn.py --num-classes 17"
                             f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
-                            "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 30, 30, 0.1,
+                            "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 60, 60, 0.05,
                             ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
     "corner-cnn": Kind("sudoku-corner-cnn",
                        f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
@@ -404,10 +404,10 @@ def main() -> int:
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 30 (digit-cnn-16x16), 80 (corner-cnn)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit CNNs), 80 (corner-cnn)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (others)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit CNNs), 0.1 (corner-cnn)")
     parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")

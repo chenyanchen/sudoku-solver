@@ -26,8 +26,9 @@ export async function readDigits(model: Model, warped: Mat, size = 9): Promise<D
   const count = size * size;
   const [logits] = await model(cellPixels(warped.data, size), [count, CELL, CELL, 3]);
   const classes = logits.length / count; // class k is the value k, 0 is blank
+  const possible = Math.min(classes, size + 1); // a 9x9 grid holds no letters
   const predictions = Array.from({ length: count }, (_, index) => {
-    const row = logits.subarray(index * classes, (index + 1) * classes);
+    const row = logits.subarray(index * classes, index * classes + possible);
     const max = Math.max(...row);
     const total = row.reduce((sum, x) => sum + Math.exp(x - max), 0);
     return { index, row: Math.floor(index / size), col: index % size, value: row.indexOf(max), confidence: 1 / total };

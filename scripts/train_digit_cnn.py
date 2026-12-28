@@ -72,23 +72,32 @@ class GridDataset:
 
 
 class SizeBatches:
-    """Batches of about `cells` cells, each of grids of one size: 9x9 and 16x16 train one model."""
+    """Batches of about `cells` cells, each of grids of one size: 9x9 and 16x16 train one model.
+
+    When shuffling, every size gets as many cells in an epoch as the one with the
+    fewest, drawn anew each time: there are far more synthetic 16x16 grids than
+    real 9x9 ones, and it is the 9x9 that people send.
+    """
 
     def __init__(self, samples: list[GridSample], repeats: int, cells: int, shuffle: bool = False):
         self.shuffle = shuffle
         by_size: dict[int, list[int]] = {}
         for index in range(len(samples) * repeats):
             by_size.setdefault(samples[index % len(samples)].labels.size, []).append(index)
-        self.groups = [(indices, max(1, cells // size)) for size, indices in by_size.items()]
+        fewest = min(len(indices) * size for size, indices in by_size.items())
+        self.groups = [
+            (indices, max(1, cells // size), min(len(indices), round(fewest / size)) if shuffle else len(indices))
+            for size, indices in by_size.items()
+        ]
 
     def __len__(self) -> int:
-        return sum(-(-len(indices) // batch) for indices, batch in self.groups)
+        return sum(-(-count // batch) for _, batch, count in self.groups)
 
     def __iter__(self):
         batches = []
-        for indices, batch in self.groups:
+        for indices, batch, count in self.groups:
             if self.shuffle:
-                indices = random.sample(indices, len(indices))
+                indices = random.sample(indices, count)
             batches += [indices[i : i + batch] for i in range(0, len(indices), batch)]
         if self.shuffle:
             random.shuffle(batches)

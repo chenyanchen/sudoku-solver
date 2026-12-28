@@ -44,3 +44,10 @@ test('a cell reads as its most likely value', async () => {
   assert.equal(grid[1][4], 7);
   assert.ok(Math.abs(predictions[13].confidence - Math.exp(2) / (Math.exp(2) + Math.exp(1) + 8)) < 1e-6);
 });
+
+test('a 9x9 grid holds no letters', async () => {
+  const logits = new Float32Array(81 * 17);
+  for (let i = 0; i < 81; i++) logits.set([0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 3], i * 17); // a B more likely than an 8
+  const { grid } = await readDigits(async () => [logits], { data: numbered() } as unknown as Mat);
+  assert.ok(grid.flat().every((value) => value === 8));
+});

@@ -73,8 +73,10 @@ def test_a_batch_holds_grids_of_one_size():
     samples = [_printed(9)] * 10 + [_printed(16)] * 5
     batches = SizeBatches(samples, 2, 648, shuffle=True)
     drawn = list(batches)
-    assert len(drawn) == len(batches) == 3 + 5  # 20 grids by 8, 10 by 2
-    assert sorted(i for batch in drawn for i in batch) == list(range(30))  # every copy once
+    assert len(drawn) == len(batches) == 3 + 3  # 20 grids by 8, and as many cells in 16x16 ones: 6 by 2
+    indices = [i for batch in drawn for i in batch]
+    assert len(set(indices)) == len(indices) == 26
+    assert sum(samples[i % 15].labels.size == 81 for i in indices) == 20  # every copy of the size with the fewest
     assert all(len({samples[i % 15].labels.size for i in batch}) == 1 for batch in drawn)
     assert drawn != list(batches)
 

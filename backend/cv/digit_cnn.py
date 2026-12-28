@@ -53,6 +53,7 @@ class DigitCnn:
         """The most likely value of every cell of one grid (extract_cells), 0 for blank."""
         size = math.isqrt(len(cells))
         logits = self._session.run(None, {self._input_name: cells})[0]
+        logits[:, np.array(self._class_values) > size] = -np.inf  # a 9x9 grid holds no letters
         exp = np.exp(logits - logits.max(axis=1, keepdims=True))
         probs = exp / exp.sum(axis=1, keepdims=True)
         best = probs.argmax(axis=1)
