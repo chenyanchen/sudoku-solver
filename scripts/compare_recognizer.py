@@ -1,8 +1,7 @@
 """Read images with the Python pipeline and with the browser's (recognizer/).
 
-Prints every image whose reading differs; exits nonzero if a labeled image or
-a solution does. Images are decoded once, by OpenCV, so that only the
-pipelines are compared.
+Prints every image whose reading differs; exits nonzero if a labeled image's
+does. Images are decoded once, by OpenCV, so that only the pipelines are compared.
 """
 
 from __future__ import annotations
@@ -89,21 +88,20 @@ def main() -> int:
         python_ms = (time.perf_counter() - start) * 1000
         reply = recognizer.read(image)
         browser = reply["reading"]
-        theirs = browser["recognition"] if browser else {"grid": None, "status": None, "solution": None}
-        ours = {
-            key: getattr(python.recognition, key) if python else None for key in ("grid", "status", "solution")
-        }
+        ours = python.recognition.grid if python else None
+        theirs = browser["recognition"]["grid"] if browser else None
         results[str(path)] = {"python_ms": python_ms, "browser_ms": reply["ms"], "python": ours, "browser": theirs}
-        if ours["grid"] == theirs["grid"] and ours["status"] == theirs["status"]:
+        if ours == theirs:
             same += 1
             continue
         is_labeled = path.resolve() in labeled
-        failed |= is_labeled or ours["solution"] != theirs["solution"]
-        detectors = [reading and (reading["detector"] if isinstance(reading, dict) else reading.detector_name)
-                     for reading in (python, browser)]
-        print(f"{path.name}: {ours['status']} ({detectors[0]}) -> {theirs['status']} ({detectors[1]})"
-              f"{', labeled' if is_labeled else ''}{'' if ours['solution'] == theirs['solution'] else ', SOLUTION DIFFERS'}",
-              flush=True)
+        failed |= is_labeled
+        if ours and theirs and len(ours) == len(theirs):
+            differs = [(r + 1, c + 1, a, b) for r, rows in enumerate(zip(ours, theirs))
+                       for c, (a, b) in enumerate(zip(*rows)) if a != b]
+        else:
+            differs = " -> ".join(f"{len(grid)}x{len(grid)}" if grid else "no grid" for grid in (ours, theirs))
+        print(f"{path.name}{' (labeled)' if is_labeled else ''}: {differs}", flush=True)
     recognizer.close()
     print(f"{same} of {len(results)} read the same")
     for key in ("python_ms", "browser_ms"):

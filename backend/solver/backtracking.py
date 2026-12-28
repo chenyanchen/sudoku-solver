@@ -7,14 +7,50 @@ Grids are 9x9 (values 1-9) or 16x16 (values 1-16, shown as 1-9 and A-G);
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 Grid = list[list[int]]
 
 SIZES = (9, 16)
+UNIQUE, AMBIGUOUS, UNSOLVABLE = "unique", "ambiguous", "unsolvable"
 
 
 def box_side(size: int) -> int:
     return math.isqrt(size)
+
+
+@dataclass
+class Solved:
+    """What the solver says about givens. It never changes them."""
+
+    givens: Grid
+    status: str
+    solution: Grid | None  # set only when it is the only one
+
+    @property
+    def hints(self) -> list[dict[str, int]]:
+        """The solution's digits for the empty cells."""
+        if self.solution is None:
+            return []
+        size = len(self.givens)
+        return [
+            {"row": r, "col": c, "digit": self.solution[r][c]}
+            for r in range(size) for c in range(size) if self.givens[r][c] == 0
+        ]
+
+
+def solve_givens(givens: Grid) -> Solved:
+    solution, count = SudokuSolver().solve_unique(givens)
+    return Solved(givens, (UNSOLVABLE, UNIQUE, AMBIGUOUS)[count], solution)
+
+
+def conflicts(grid: Grid) -> list[tuple[int, int]]:
+    """Cells whose value is in their row, column or box twice: the ones to check."""
+    size = len(grid)
+    return [
+        (r, c) for r in range(size) for c in range(size)
+        if grid[r][c] and not is_valid_placement(grid, r, c, grid[r][c])
+    ]
 
 
 class SudokuSolver:
@@ -186,16 +222,15 @@ def solve(grid: Grid) -> Grid | None:
     return SudokuSolver().solve(grid)
 
 
+def is_grid(grid: Grid) -> bool:
+    """Check that this is a 9x9 or 16x16 grid of 0..size."""
+    n = len(grid)
+    return n in SIZES and all(len(row) == n and all(0 <= cell <= n for cell in row) for row in grid)
+
+
 def is_valid_grid(grid: Grid) -> bool:
     """Check that a 9x9 or 16x16 grid of 0..size has no duplicate givens."""
-    n = len(grid)
-    if n not in SIZES or any(len(row) != n for row in grid):
-        return False
-    if any(not 0 <= cell <= n for row in grid for cell in row):
-        return False
-    return all(
-        is_valid_placement(grid, r, c, grid[r][c]) for r in range(n) for c in range(n)
-    )
+    return is_grid(grid) and not conflicts(grid)
 
 
 def is_valid_placement(grid: Grid, row: int, col: int, val: int) -> bool:

@@ -8,20 +8,48 @@ import pytest
 from backend.cv.corner_cnn_detector import PAD_COLOR, CornerCnnDetector, crop_around, image_order, reading_order
 
 
-def test_corners_without_a_grid_are_not_a_detection(monkeypatch):
+class Session:
+    """Answers each pass with the next (corners, turns, size)."""
+
+    def __init__(self, *passes):
+        self.passes = iter(passes)
+
+    def run(self, names, inputs):
+        assert names == ["corners", "turns", "size"]
+        return [np.float32([output]) for output in next(self.passes)]
+
+
+def _detector(*passes):
     detector = CornerCnnDetector.__new__(CornerCnnDetector)
-    detector._input_name = "image"
-    detector._input_size = 256
+    detector._input_name, detector._input_size = "input", 256
+    detector._session = Session(*passes)
+    return detector
 
-    class Session:
-        def run(self, *args):
-            return [np.array([[0.1, 0.1, 0.9, 0.1, 0.9, 0.9, 0.1, 0.9]], dtype=np.float32)]
 
-    monkeypatch.setattr(detector, "_session", Session(), raising=False)
+WHOLE = [0.25, 0.25, 0.75, 0.25, 0.75, 0.75, 0.25, 0.75]
+IN_CROP = [1 / 6, 1 / 6, 5 / 6, 1 / 6, 5 / 6, 5 / 6, 1 / 6, 5 / 6]  # the same quad, in the crop around it
+UPRIGHT, NINE = [1, 0, 0, 0], [0, 0, 1, 0]
+
+
+def test_both_views_vote_and_the_crop_places_the_corners():
+    # The digits are too small in the whole image to say which way up they are.
+    view = _detector(
+        (WHOLE, [0.4, 0.3, 0.2, 0.1], [0.5, 0, 0.45, 0.05]),
+        (IN_CROP, [0.05, 0.9, 0.03, 0.02], [0.1, 0, 0.85, 0.05]),
+    ).find(np.zeros((400, 400, 3), np.uint8))
+
+    assert view.size == 9 and view.size_prob == pytest.approx(0.65)
+    # Turned a quarter clockwise: the reader's top left is the image's top right.
+    np.testing.assert_allclose(view.corners, [[300, 100], [300, 300], [100, 300], [100, 100]], atol=2)
+
+
+def test_an_image_without_a_grid_is_not_a_detection():
     blank = np.full((450, 450, 3), 255, dtype=np.uint8)
-
-    assert detector.predict(blank) is not None
-    assert detector.detect(blank) is None
+    nothing = (WHOLE, UPRIGHT, [0.9, 0, 0.1, 0]), (IN_CROP, UPRIGHT, [0.8, 0, 0.2, 0])
+    assert _detector(*nothing).detect(blank) is None
+    assert _detector((WHOLE, UPRIGHT, NINE), (IN_CROP, UPRIGHT, NINE)).detect(blank) is not None
+    crossed = [0.25, 0.25, 0.75, 0.75, 0.75, 0.25, 0.25, 0.75]
+    assert _detector((crossed, UPRIGHT, NINE)).find(blank) is None
 
 
 def test_geometric_confidence_prefers_valid_perspective_quad():

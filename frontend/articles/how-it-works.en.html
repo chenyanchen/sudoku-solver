@@ -1,5 +1,5 @@
                 <h1>How a photo becomes a solved Sudoku</h1>
-                <p class="lede">You upload a photo of a newspaper puzzle or a screenshot of an app, and a second later the solution appears. Here is what happens in between, and how we make sure a misread digit does not turn into a wrong answer.</p>
+                <p class="lede">You upload a photo of a newspaper puzzle or a screenshot of an app, and a second later the solution appears. Here is what happens in between, and how we keep a misread digit from passing unnoticed.</p>
 
                 <figure>
                     <img src="{{static}}/articles/img/pipeline-paper.webp" width="1608" height="360" alt="A photo of a paper Sudoku with the detected grid outlined, the grid straightened, the grid in black and white, and the solved grid">
@@ -7,9 +7,9 @@
                 </figure>
 
                 <h2>1. Find the grid</h2>
-                <p>The first try is classic computer vision with OpenCV: find the largest four-sided outline and check that it really is a Sudoku. A Sudoku has its lines at ten evenly spaced positions in each direction, so after straightening the candidate we look for exactly that. A decorative frame around the puzzle, or a single 3×3 box, fails the check; in that case we fit the 9×9 line lattice around what was found.</p>
-                <p>Image size matters more than you would think. A 12-megapixel photo of a laptop screen picks up moiré patterns, while a small screenshot has 1-pixel lines that a filter can erase. So the detector tries the image at full resolution and at 1280 pixels wide, and keeps the first grid with regular lines.</p>
-                <p>OpenCV finds the grid in roughly nine of ten photos. For the rest, such as glare across the lines or a puzzle in a plastic sleeve, a small neural network predicts the four corners directly. It outputs a heatmap per corner rather than coordinates, which turned out to be far more precise: its median corner error on our test photos is about 1% of the grid’s side.</p>
+                <p>A small neural network, trained on our own reviewed images, looks at the photo and answers three questions: where the grid’s four corners are, which of them is the top left for somebody reading the digits, and how many cells the grid has on a side, if there is a grid at all. So a photo taken sideways or upside down is simply read the right way up, and a 16×16 puzzle goes to the network that knows letters.</p>
+                <p>It looks twice. The first look, at the whole image, finds roughly where the grid is; the second, at a crop around it, places the corners precisely. For each corner the network draws a heatmap rather than naming coordinates, which turned out to be far more precise.</p>
+                <p>Until recently the first try was classic computer vision: find the largest four-sided outline and check it for evenly spaced lines. That works on clean pages, but glare, a missing border, a decorative frame or a window over the grid each needed a rule of its own. Once we had enough real photos to learn from, the network read more of them right, and the rules could go.</p>
 
                 <h2>2. Straighten and clean up</h2>
                 <p>The four corners give a perspective transform, which maps the grid to a flat 450×450 image, cut from the full-resolution photo so that small digits stay sharp. The image is then converted to pure black and white with an adaptive threshold, which compares each pixel with its neighbourhood. That removes shadows, the yellow tint of newsprint, and the colour of an app’s theme.</p>
@@ -23,9 +23,9 @@
                 <p>Each of the 81 cells is cut out and resized to 48×48 pixels, and a convolutional network decides whether it is blank or holds a digit from 1 to 9. The network is tiny, with 38,000 parameters, and reads all 81 cells in about 8 milliseconds on our two-core server. It was trained on our own labeled screenshots and photos, with corners deliberately moved by up to 1.5% so that it copes with slightly misplaced grids.</p>
                 <p>Small fonts get special treatment: when the digits in a grid are smaller than anything seen in training, the cells are zoomed in first.</p>
 
-                <h2>4. The solution is the test</h2>
-                <p>A Sudoku you can publish has exactly one solution. That gives us a free check on the reading: if the digits we read have exactly one solution, the reading is almost certainly right. If they have none, a digit was misread; if they have many, a digit was probably missed.</p>
-                <p>In both cases the solver does not give up. The network gives each cell a ranked list of candidates, so we search for the smallest change, at most two cells, that leads to exactly one solution, trying the network’s second guesses first. If the OpenCV grid still does not solve, the corner network gets its turn on the same photo.</p>
+                <h2>4. Solve, without touching the digits</h2>
+                <p>We used to let the solver judge the reading: digits with exactly one solution were trusted, and if there was none, it searched for a small change that led to one. We dropped that. A puzzle can be printed with several solutions, and an app screenshot can hold a player’s mistake; both can be read perfectly. A change that happens to make a puzzle solvable is a guess about the image made without looking at it.</p>
+                <p>So the digits you see are the ones the network saw, and the solver takes them as they are. If there are several solutions, it shows one and hatches the cells that differ between them. If a digit repeats in a row, column or box, those cells turn red for you to check.</p>
                 <p>The solver itself is a backtracking search over bitmasks that always fills the cell with the fewest legal digits first. A typical puzzle takes well under a millisecond.</p>
 
                 <h2>5. How we keep it honest</h2>

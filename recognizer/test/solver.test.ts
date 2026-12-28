@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { decode, type CellPrediction } from '../src/decode.ts';
-import { isValidPlacement, search, solve, solveUnique, undeterminedCells, type Grid } from '../src/solver.ts';
+import { conflicts, isValidPlacement, search, solve, solveUnique, statusOf, undeterminedCells, type Grid } from '../src/solver.ts';
 
-// The puzzles and cases of tests/test_pipeline.py and tests/test_solver.py.
+// The puzzles and cases of tests/test_solver.py.
 const PUZZLE: Grid = [
   [6, 0, 8, 0, 0, 3, 0, 2, 4],
   [4, 3, 0, 0, 0, 0, 0, 0, 0],
@@ -16,88 +15,24 @@ const PUZZLE: Grid = [
   [0, 8, 0, 7, 2, 6, 9, 0, 0],
 ];
 
-function predictions(grid: Grid): CellPrediction[] {
-  return grid.flat().map((value, index) => ({
-    index, row: Math.floor(index / 9), col: index % 9, value, confidence: 0.99, candidates: [[value || 1, 0.01]],
-  }));
-}
-
 function replaced(grid: Grid, row: number, col: number, value: number): Grid {
   const out = grid.map((r) => r.slice());
   out[row][col] = value;
   return out;
 }
 
-test('a unique puzzle is solved without edits', () => {
-  const result = decode(PUZZLE, predictions(PUZZLE));
-  assert.equal(result.status, 'unique');
-  assert.deepEqual(result.solution, solve(PUZZLE));
-  assert.deepEqual(result.corrections, []);
-});
-
-test('a conflicting misread is replaced by a candidate', () => {
-  const grid = replaced(PUZZLE, 0, 0, 8); // conflicts with r1c3
-  const read = predictions(grid);
-  Object.assign(read[0], { confidence: 0.35, candidates: [[8, 0.35], [6, 0.3]] });
-  const result = decode(grid, read);
-  assert.deepEqual(result.grid, PUZZLE);
-  assert.deepEqual(result.corrections, [{ row: 0, col: 0, from: 8, to: 6 }]);
-});
-
-test('a missed given is restored from a blank cell\'s candidate', () => {
-  const index = PUZZLE.flat().findIndex((value, i) =>
-    value && solveUnique(replaced(PUZZLE, Math.floor(i / 9), i % 9, 0)).count > 1);
-  const [row, col] = [Math.floor(index / 9), index % 9];
-  const grid = replaced(PUZZLE, row, col, 0);
-  const read = predictions(grid);
-  read[index].candidates = [[PUZZLE[row][col], 0.4]];
-  assert.deepEqual(decode(grid, read).grid, PUZZLE);
-});
-
-test('unrepairable grids report why', () => {
+test('the solver says what it thinks of givens', () => {
+  assert.equal(statusOf(PUZZLE), 'unique');
   const sparse: Grid = Array.from({ length: 9 }, () => Array(9).fill(0));
   sparse[0][0] = 5;
-  assert.equal(decode(sparse, predictions(sparse)).status, 'ambiguous');
-  const broken = replaced(PUZZLE, 0, 0, 7);
-  const result = decode(broken, predictions(broken));
-  assert.equal(result.status, 'unsolvable');
-  assert.equal(result.solution, null);
+  assert.equal(statusOf(sparse), 'ambiguous');
+  assert.equal(statusOf(replaced(PUZZLE, 0, 0, 7)), 'unsolvable');
 });
 
-test('competing corrections are not trusted', () => {
-  const truth: Grid = [
-    [0, 0, 0, 9, 0, 2, 3, 0, 7],
-    [4, 9, 0, 0, 0, 0, 0, 0, 2],
-    [0, 0, 7, 0, 8, 4, 0, 0, 0],
-    [0, 5, 0, 6, 2, 0, 0, 0, 0],
-    [3, 0, 0, 0, 0, 0, 2, 7, 0],
-    [6, 2, 0, 0, 4, 0, 0, 0, 1],
-    [1, 0, 8, 0, 5, 0, 0, 6, 0],
-    [0, 0, 6, 4, 0, 1, 5, 0, 0],
-    [0, 7, 2, 0, 0, 6, 0, 9, 0],
-  ];
-  const grid = replaced(replaced(truth, 5, 8, 9), 7, 5, 9);
-  const read = predictions(grid);
-  const doubts: [number, number, [number, number][]][] = [
-    [5, 8, [[9, 0.29], [1, 0.19], [2, 0.18], [6, 0.16]]],
-    [6, 0, [[1, 0.27], [9, 0.26], [6, 0.2], [2, 0.09]]],
-    [7, 5, [[9, 0.32], [6, 0.21], [1, 0.19], [2, 0.13]]],
-  ];
-  for (const [row, col, candidates] of doubts) {
-    Object.assign(read[row * 9 + col], { confidence: candidates[0][1], candidates });
-  }
-  assert.equal(decode(grid, read).status, 'unsolvable');
-});
-
-test('inked blanks are filled beyond the edit budget', () => {
-  const grid = PUZZLE.map((row) => row.slice());
-  const read = predictions(grid);
-  for (const index of [0, 2, 8, 9]) {
-    const { row, col } = read[index];
-    Object.assign(read[index], { value: 0, confidence: 0.01, candidates: [[PUZZLE[row][col], 0.5]] });
-    grid[row][col] = 0;
-  }
-  assert.deepEqual(decode(grid, read).grid, PUZZLE);
+test('conflicts are the givens to check', () => {
+  assert.deepEqual(conflicts(PUZZLE), []);
+  assert.deepEqual(conflicts(replaced(PUZZLE, 0, 0, 8)), [[0, 0], [0, 2], [3, 0]]); // row and box, column
+  assert.deepEqual(conflicts(replaced(PUZZLE, 0, 0, 7)), []); // no solution, but no repeat either
 });
 
 test('undetermined cells are those that differ between solutions', () => {

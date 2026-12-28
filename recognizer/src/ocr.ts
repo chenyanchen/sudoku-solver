@@ -2,7 +2,6 @@
 // clean_cell (backend/cv/cell_extractor.py) and CnnDigitReader.
 
 import { crop, inverted, morph, ones, opencv, scoped, toGray, type Mat, type Scope } from './cv.ts';
-import { decode, MIN_PUZZLE_GIVENS, type CellPrediction, type Recognition } from './decode.ts';
 import type { Model } from './model.ts';
 import { rint } from './numeric.ts';
 import type { Grid } from './solver.ts';
@@ -19,19 +18,42 @@ const PENCIL_MARK_HEIGHT = 0.6;
 const BLANK_THRESHOLD = 0.65;
 const DIGIT_THRESHOLD = 0.55;
 const TOP_CANDIDATES = 4;
+const MIN_PUZZLE_GIVENS = 17; // no 9x9 puzzle with fewer has a unique solution
+// Below this blank probability a cell read as blank holds a digit in a font
+// the CNN is unsure of; across the labeled grids every such cell was a digit.
+const INKED_BLANK_PROB = 0.05;
 
-/** Recognize and solve a warped size x size grid. */
-export async function recognize(model: Model, warped: Mat, size = 9): Promise<Recognition> {
-  const { grid, predictions } = await readGrid(model, warped, size);
-  return decode(grid, predictions);
+export interface CellPrediction {
+  index: number;
+  row: number;
+  col: number;
+  value: number;
+  confidence: number;
+  candidates: [digit: number, prob: number][];
 }
 
-/** Raw CNN reading of a warped grid (no Sudoku constraints applied). */
-async function readGrid(model: Model, warped: Mat, size: number): Promise<{ grid: Grid; predictions: CellPrediction[] }> {
+export interface Recognition {
+  grid: Grid; // the givens, as the image shows them
+  predictions: CellPrediction[];
+}
+
+/** Read a warped size x size grid. */
+export async function recognize(model: Model, warped: Mat, size = 9): Promise<Recognition> {
   const { cells, zoomed } = scoped((s) => cleanedCells(s, binarized(s, warped), size));
-  // Zoomed digits are outside the training distribution: accept lower
-  // confidence and rely on decode()'s uniqueness check to reject misreads.
-  return readCells(model, cells, size, zoomed ? ZOOMED_DIGIT_THRESHOLD : DIGIT_THRESHOLD);
+  // Zoomed digits are outside the training distribution: accept lower confidence.
+  return fillInkedBlanks(await readCells(model, cells, size, zoomed ? ZOOMED_DIGIT_THRESHOLD : DIGIT_THRESHOLD));
+}
+
+/** Give blank-read cells with ink their top candidate, at its confidence. */
+export function fillInkedBlanks(read: Recognition): Recognition {
+  const grid = read.grid.map((row) => row.slice());
+  const predictions = read.predictions.map((pred) => {
+    if (pred.value !== 0 || pred.confidence >= INKED_BLANK_PROB || !pred.candidates.length) return pred;
+    const [value, confidence] = pred.candidates[0];
+    grid[pred.row][pred.col] = value;
+    return { ...pred, value, confidence };
+  });
+  return { grid, predictions };
 }
 
 /** A warped grid binarized against local lighting, dark on white. A dark grid is
@@ -178,7 +200,7 @@ interface Reading {
 
 async function readCells(
   model: Model, cells: Cell[], size: number, digitThreshold: number,
-): Promise<{ grid: Grid; predictions: CellPrediction[] }> {
+): Promise<Recognition> {
   const primary = await predict(model, cells.map((cell) => cell.clean));
   const readings = primary.map((probs) => readingOf(probs, digitThreshold));
   const unsure: number[] = [];
@@ -211,7 +233,7 @@ async function predict(model: Model, images: Uint8Array[]): Promise<number[][]> 
   images.forEach((image, i) => {
     for (let k = 0; k < image.length; k++) input[i * CELL * CELL + k] = image[k] / 255;
   });
-  const logits = await model(input, [images.length, 1, CELL, CELL]);
+  const [logits] = await model(input, [images.length, 1, CELL, CELL]);
   const classes = logits.length / images.length;
   return images.map((_, i) => {
     const row = Array.from(logits.subarray(i * classes, (i + 1) * classes));

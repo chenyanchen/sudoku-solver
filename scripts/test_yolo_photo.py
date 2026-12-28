@@ -19,6 +19,7 @@ if str(REPO_ROOT) not in sys.path:
 from backend.ocr.cnn_digit_reader import CnnDigitReader
 from camera_monitor.yolo_detector import YoloGridDetector
 from backend.ocr.pipeline import recognize
+from backend.solver.backtracking import solve_givens
 
 
 def main() -> int:
@@ -53,19 +54,20 @@ def main() -> int:
     reader = CnnDigitReader(os.environ["CNN_MODEL_PATH"])
 
     result = recognize(reader, warped)
-    print(f"  OCR: {result.status}, givens={result.givens}")
+    solved = solve_givens(result.grid)
+    print(f"  OCR: {solved.status}, givens={result.givens}")
 
-    if result.solution is None:
+    if solved.solution is None:
         print("  Solve failed")
         return 1
 
-    print(f"  Solved! {len(result.hints)} hints")
+    print(f"  Solved! {len(solved.hints)} hints")
     print("\n  Original grid:")
     for row in result.grid:
         print("   ", " ".join(str(d) if d else "." for d in row))
 
     print("\n  Solution:")
-    for row in result.solution:
+    for row in solved.solution:
         print("   ", " ".join(str(d) for d in row))
 
     # Draw result.

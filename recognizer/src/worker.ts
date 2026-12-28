@@ -4,7 +4,7 @@
 //
 //   {load: true}         -> {ready: ms} when it can read
 //   {id, solve: Grid}    -> {id, solved: SolvePayload}
-//   {id, file: Blob}     -> {id, ms, reading, preview, width, height, ocrModel} or {id, error}
+//   {id, file: Blob}     -> {id, ms, reading, status, preview, width, height, ocrModel} or {id, error}
 
 /// <reference lib="webworker" />
 
@@ -14,7 +14,7 @@ import { opencv, scoped, setOpenCV, warpGrid, type Mat } from './cv.ts';
 import { decodeImage } from './image.ts';
 import { modelOf, type Model, type Models } from './model.ts';
 import { MAX_READ_SIDE, readImage, type GridReading } from './read.ts';
-import { isValidGrid, solve, solveUnique, undeterminedCells, type Grid } from './solver.ts';
+import { conflicts, isGrid, isValidGrid, solve, solveUnique, statusOf, undeterminedCells, type Grid } from './solver.ts';
 
 /** Set by build.mjs: URLs relative to this script. */
 declare const ASSETS: {
@@ -64,7 +64,10 @@ function loaded(): Promise<Models> {
 
 function solveGrid(grid: unknown) {
   if (!isValidGrid(grid)) {
-    return { success: false, original: grid, solved: null, status: 'invalid' as const };
+    return {
+      success: false, original: grid, solved: null, status: 'invalid' as const,
+      conflicts: isGrid(grid) ? conflicts(grid) : null,
+    };
   }
   const { solution: unique, count } = solveUnique(grid);
   const solved = unique ?? solve(grid);
@@ -87,17 +90,7 @@ function renderPreview(image: Mat, reading: GridReading): { width: number; heigh
       fitted = s.mat();
       cv.resize(image, fitted, new cv.Size(0, 0), scale, scale, cv.INTER_AREA);
     }
-    let oriented = fitted;
-    if (reading.rotation !== 0) {
-      oriented = s.mat();
-      cv.rotate(
-        fitted,
-        oriented,
-        reading.rotation === 90 ? cv.ROTATE_90_CLOCKWISE : cv.ROTATE_90_COUNTERCLOCKWISE,
-      );
-    }
-    const side = 450;
-    const warped = s.own(warpGrid(oriented, reading.corners, side));
+    const warped = s.own(warpGrid(fitted, reading.corners));
     const rgba = s.mat();
     cv.cvtColor(warped, rgba, cv.COLOR_BGR2RGBA);
     return { width: warped.cols, height: warped.rows, rgba: new Uint8ClampedArray(rgba.data) };
@@ -115,11 +108,12 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
       const height = image.rows;
       const reading = await readImage(models, image);
       const ms = performance.now() - start;
+      const status = reading && statusOf(reading.recognition.grid);
       const preview = reading ? renderPreview(image, reading) : null;
       const size = reading?.recognition.grid.length ?? 9;
       const ocrModel = size === 16 ? ASSETS.models.digit16.version : ASSETS.models.digit.version;
       const transfer = preview ? [preview.rgba.buffer] : [];
-      self.postMessage({ id, reading, preview, width, height, ms, ocrModel }, transfer);
+      self.postMessage({ id, reading, status, preview, width, height, ms, ocrModel }, transfer);
     } finally {
       image.delete();
     }

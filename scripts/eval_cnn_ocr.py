@@ -1,4 +1,8 @@
-"""Evaluate CNN OCR against labeled Sudoku images."""
+"""Compare readings with the labels: a reading is exact when its givens are the ones in the image.
+
+The solver has no say here. It cannot tell a misread from a player's mistake,
+and what it repaired would hide what the recognizer got wrong.
+"""
 
 from __future__ import annotations
 
@@ -18,13 +22,10 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels, resolve_image_path
 
 from backend.api.routes import read_image
-from backend.ocr.pipeline import decode, read_grid
+from backend.ocr.pipeline import read_grid
 from backend.ocr.cnn_digit_reader import CnnDigitReader, DEFAULT_CNN_MODEL
 from backend.cv.cell_extractor import CELL_PX
 from backend.cv.detector import warp_grid
-from backend.cv.opencv_detector import OpenCVGridDetector
-from backend.cv.corner_cnn_detector import CornerCnnDetector
-from backend.solver.backtracking import SudokuSolver
 
 
 def parse_args() -> argparse.Namespace:
@@ -47,33 +48,26 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional output JSON path for aggregate metrics",
     )
-    parser.add_argument("--detector", choices=["auto", "gt", "opencv", "corner"], default="auto")
+    parser.add_argument("--detector", choices=["auto", "gt"], default="auto",
+                        help="auto: the web path; gt: the labeled corners, so that only the OCR is measured")
     parser.add_argument("--image-pattern", nargs="+", default=["*"], help="Filename globs, e.g. 'IMG_86*.jpg' 'IMG_870[0-8].jpg'")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
-    parser.add_argument("--strict", action="store_true", help="Exit nonzero unless every label's image was found and read exactly after decode")
+    parser.add_argument("--strict", action="store_true", help="Exit nonzero unless every label's image was found and read exactly")
     return parser.parse_args()
 
 
-def load_warped_grid(image_path: Path, detector=None, corners=None, size: int = 9):
+def load_warped_grid(image_path: Path, corners, size: int) -> np.ndarray:
+    """The grid by its labeled corners, or as the web path finds it."""
     image = cv2.imread(str(image_path))
     if image is None:
         raise FileNotFoundError(f"Cannot load image: {image_path}")
-
     if corners is not None:
         h, w = image.shape[:2]
-        grid_image = warp_grid(image, corners * np.array([w, h]), CELL_PX * size)
-    elif detector is not None:
-        detection = detector.detect(image)
-        if detection is None:
-            raise ValueError(f"Failed to detect Sudoku grid: {image_path}")
-        grid_image = warp_grid(image, detection.corners, CELL_PX * size)
-    else:
-        reading = read_image(image)  # the web path, Corner CNN retry included
-        if reading is None:
-            raise ValueError(f"Failed to detect Sudoku grid: {image_path}")
-        grid_image = reading.warped
-
-    return grid_image
+        return warp_grid(image, corners * np.array([w, h]), CELL_PX * size)
+    reading = read_image(image)
+    if reading is None:
+        raise ValueError(f"No Sudoku grid found: {image_path}")
+    return reading.warped
 
 
 def evaluate_single_grid(pred, truth):
@@ -104,6 +98,8 @@ def evaluate_single_grid(pred, truth):
 
     return {
         "grid_exact": pred == truth,
+        "wrong": [[r + 1, c + 1, truth[r][c], pred[r][c]]  # row, column, printed, read
+                  for r in range(size) for c in range(size) if pred[r][c] != truth[r][c]],
         "givens_total": total,
         "givens_hit": matched,
         "givens_recall": (matched / total) if total else 0.0,
@@ -122,8 +118,6 @@ def merge_metrics(all_metrics):
         "digit9_hit": 0,
         "false_positive_blank": 0,
         "grid_exact": 0,
-        "pipeline_exact": 0,
-        "solution_exact": 0,
     }
 
     for m in all_metrics:
@@ -152,14 +146,11 @@ def main() -> int:
     labels = {name: grid for name, grid in labels.items() if any(fnmatch.fnmatch(name, pattern) for pattern in args.image_pattern)}
     if not labels:
         raise ValueError("No labeled images match --image-pattern")
-    detector = {"opencv": OpenCVGridDetector, "corner": CornerCnnDetector}.get(args.detector)
-    detector = detector() if detector else None
     corners_by_name = {}
     if args.detector == "gt":
         corners_by_name = load_corner_labels(args.corners)
     cnn_metrics = []
     per_image = {}
-    solver = SudokuSolver()
 
     skipped = []
     for image_name, truth in labels.items():
@@ -170,22 +161,17 @@ def main() -> int:
             continue
         try:
             corners = corners_by_name[image_path.name] if args.detector == "gt" else None
-            size = len(truth)
-            warped = load_warped_grid(image_path, detector, corners, size)
-            # Raw CNN metrics, then the production result after decode().
-            cnn_grid, metadata = read_grid(cnn_reader, warped, size)
+            warped = load_warped_grid(image_path, corners, len(truth))
+            cnn_grid, _ = read_grid(cnn_reader, warped, warped.shape[0] // CELL_PX)
             cnn_m = evaluate_single_grid(cnn_grid, truth)
-            result = decode(cnn_grid, metadata)
-            cnn_m["pipeline_exact"] = result.grid == truth
-            # A label with several solutions expects no solution to be shown.
-            cnn_m["solution_exact"] = result.solution == solver.solve_unique(truth)[0]
             cnn_m["predicted"] = cnn_grid
         except (ValueError, FileNotFoundError, KeyError) as exc:
             cnn_m = evaluate_single_grid([[0] * len(truth) for _ in truth], truth)
-            cnn_m.update(pipeline_exact=False, solution_exact=False, error=str(exc))
+            cnn_m["error"] = str(exc)
         cnn_metrics.append(cnn_m)
         per_image[image_name] = cnn_m
-        print(f"[CNN/{args.detector}] {image_name}: " + str({k: v for k, v in cnn_m.items() if k != "predicted"}))
+        if not cnn_m["grid_exact"]:
+            print(f"[{args.detector}] {image_name}: {cnn_m.get('error') or cnn_m['wrong']}")
 
     if skipped:
         print(f"\nSkipped {len(skipped)} labels whose image is missing: {skipped}")
@@ -200,11 +186,7 @@ def main() -> int:
         print(f"Saved metrics JSON: {args.output_json}")
 
     # A missing image is not a pass: the release gate must cover every label.
-    return int(args.strict and (
-        bool(skipped)
-        or aggregate["pipeline_exact"] != len(cnn_metrics)
-        or aggregate["solution_exact"] != len(cnn_metrics)
-    ))
+    return int(args.strict and (bool(skipped) or aggregate["grid_exact"] != len(cnn_metrics)))
 
 
 if __name__ == "__main__":

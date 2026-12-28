@@ -28,9 +28,9 @@ from scripts._provenance import git_state  # noqa: E402
 from scripts._tracking import use_repo_mlruns  # noqa: E402
 
 RELEASES_DIR = REPO_ROOT / "models" / "releases"
-# The OCR release gate: every labeled image, read exactly through the production
-# pipeline, so each image added to the labels is protected from then on. The test
-# set stays out: deciding releases on it would tune the model to it.
+# The release gate: every labeled image, its givens read exactly by the web path,
+# so each image added to the labels is protected from then on. The test set stays
+# out: deciding releases on it would tune the model to it.
 CNN_GATE_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
 # OCR models by grid size: (file name prefix, gate labels, env var the web path reads).
 # The 16x16 model trains on synthetic grids, so its gate is the real 16x16 uploads.
@@ -108,6 +108,28 @@ def _write_release_metadata(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+
+
+def _gate(ocr_model: Path, labels: Path, candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
+    """Fail unless the web path reads every labeled image exactly, in Python and in the browser."""
+    env = {"CNN_MODEL_PATH": str(RELEASES_DIR / "sudoku_digit_cnn.onnx"), **os.environ, **candidate}
+    result = tmpdir / "gate.json"
+    subprocess.run([
+        sys.executable, str(REPO_ROOT / "scripts" / "eval_cnn_ocr.py"), "--strict",
+        "--cnn-model", str(ocr_model), "--labels", str(labels), "--output-json", str(result),
+    ], cwd=REPO_ROOT, check=True, env=env)
+    # The site reads in the browser (recognizer/): it must read every gate image as Python does.
+    subprocess.run([
+        sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py"), "--labels", str(labels),
+    ], cwd=REPO_ROOT, check=True, env=env)
+    gate = json.loads(result.read_text())["cnn"]
+    return {
+        "labels": str(labels.relative_to(REPO_ROOT)),
+        **{key: gate[key] for key in ("grid_exact", "false_positive_blank")},
+        "total": gate["images"],
+    }
+
+
 def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], kind: str = "cnn") -> int:
     prefix, gate_labels, model_env = CNN_KINDS[kind]
     client = MlflowClient()
@@ -148,22 +170,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        # The web path reads the model from the environment, so it must see the candidate.
-        # It reads 9x9 grids first, so a 16x16 candidate is gated with the 9x9 release.
-        gate_env = {"CNN_MODEL_PATH": str(RELEASES_DIR / "sudoku_digit_cnn.onnx"), **os.environ}
-        gate_env[model_env] = str(output_path)
-        gate_json = Path(tmpdir) / "gate.json"
-        subprocess.run([
-            sys.executable, str(REPO_ROOT / "scripts" / "eval_cnn_ocr.py"),
-            "--cnn-model", str(output_path), "--strict",
-            "--labels", str(gate_labels),
-            "--output-json", str(gate_json),
-        ], cwd=REPO_ROOT, check=True, env=gate_env)
-        gate = json.loads(gate_json.read_text())["cnn"]
-        # The site reads in the browser (recognizer/): it must read every gate image as Python does.
-        subprocess.run([
-            sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py"), "--labels", str(gate_labels),
-        ], cwd=REPO_ROOT, check=True, env=gate_env)
+        gate = _gate(output_path, gate_labels, {model_env: str(output_path)}, Path(tmpdir))
 
         split_path = Path(client.download_artifacts(run_id, "split.json", tmpdir))
         val_images = json.loads(split_path.read_text())["val"]
@@ -180,11 +187,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
                 "training_version": training_version,
                 "preprocessing": "local_adaptive_v2",
                 "val_images": val_images,
-                "release_gate": {
-                    "labels": str(gate_labels.relative_to(REPO_ROOT)),
-                    **{k: gate[k] for k in ("pipeline_exact", "solution_exact", "grid_exact", "false_positive_blank")},
-                    "total": gate["images"],
-                },
+                "release_gate": gate,
             },
         )
         _replace_release(RELEASES_DIR / f"{prefix}.onnx", output_path)
@@ -214,6 +217,8 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
         pt_path = Path(local_path)
 
         output_path = RELEASES_DIR / f"sudoku_corner_cnn_{release_version}.onnx"
+        if output_path.exists():
+            raise SystemExit(f"Release already exists: {output_path}")
         result = subprocess.run(
             [
                 sys.executable, str(REPO_ROOT / "scripts" / "export_corner_cnn_onnx.py"),
@@ -225,7 +230,10 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        _replace_release(RELEASES_DIR / "sudoku_corner_cnn.onnx", output_path)
+        gates = [
+            _gate(RELEASES_DIR / f"{prefix}.onnx", labels, {"CORNER_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
+            for prefix, labels, _ in CNN_KINDS.values()
+        ]
 
         _write_release_metadata(
             artifact_path=output_path,
@@ -235,7 +243,9 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
             metric_name="warp_iou",
             metric_value=warp_iou,
             release_git=release_git,
+            extra={"training_version": run.data.params.get("version"), "release_gate": gates},
         )
+        _replace_release(RELEASES_DIR / "sudoku_corner_cnn.onnx", output_path)
 
     print(f"  Output:  {output_path}")
     return 0

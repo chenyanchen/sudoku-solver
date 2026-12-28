@@ -102,8 +102,7 @@ def predict_ocr(
 
     result = recognize(cnn, warped)
     grid = result.grid
-    avg_conf = result.metadata.get("average_confidence") or 0.0
-    score = float(avg_conf) if result.solution is not None else 0.0
+    score = float(result.metadata.get("average_confidence") or 0.0)
     from_name, to_name = extract_textarea_binding(parsed_label_config)
     result = [
         {

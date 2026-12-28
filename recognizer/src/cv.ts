@@ -123,24 +123,3 @@ export function crop(s: Scope, src: Mat, x: number, y: number, w: number, h: num
   view.delete();
   return copy;
 }
-
-/** Number of non-zero pixels per row (or per column) of a binary mask. */
-export function countPerRow(mask: Mat, x0 = 0, x1 = mask.cols): Float64Array {
-  const { data, cols, rows } = mask;
-  const counts = new Float64Array(rows);
-  for (let y = 0; y < rows; y++) {
-    let n = 0;
-    for (let x = x0; x < x1; x++) if (data[y * cols + x]) n++;
-    counts[y] = n;
-  }
-  return counts;
-}
-
-export function countPerColumn(mask: Mat, y0 = 0, y1 = mask.rows): Float64Array {
-  const { data, cols } = mask;
-  const counts = new Float64Array(cols);
-  for (let y = y0; y < y1; y++) {
-    for (let x = 0; x < cols; x++) if (data[y * cols + x]) counts[x]++;
-  }
-  return counts;
-}

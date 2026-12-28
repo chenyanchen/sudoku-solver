@@ -225,12 +225,12 @@ class SudokuSolver {
         });
     }
 
-    uploadReading(file, { reading, width, height, ms, ocrModel }) {
+    uploadReading(file, { reading, status, width, height, ms, ocrModel }) {
         const formData = new FormData();
         formData.append('image', file);
         formData.append('metadata', JSON.stringify({
             detector: reading ? reading.detector : null,
-            status: reading ? reading.recognition.status : null,
+            status: reading ? status : null,
             grid: reading ? reading.recognition.grid : null,
             latency_ms: Math.round(ms * 10) / 10,
             ocr_model: ocrModel || null,
@@ -383,6 +383,7 @@ class SudokuSolver {
             });
             data = await resp.json();
         }
+        this.markConflicts([]);
         if (data.success && data.solved) {
             // Several solutions: one is shown, and the cells whose value
             // differs between them are hatched (the puzzle's app may expect
@@ -401,6 +402,7 @@ class SudokuSolver {
         } else {
             const reason = { no_solution: 'noSolution', invalid: 'invalid' };
             this.showMessage(t(reason[data.status] || 'noSolution'), 'warning');
+            this.markConflicts(data.conflicts || []);
             this.displayGrid(null, 'solvedGrid');
             this.solution = null;
             this.shareButton.hidden = true;
@@ -450,6 +452,15 @@ class SudokuSolver {
             }
         }
         this.resolveButton.disabled = true;
+    }
+
+    // Givens that repeat in a row, column or box. They stay as read: a misread
+    // or a player's mistake, only the uploader can tell.
+    markConflicts(cells) {
+        const conflicting = new Set(cells.map(([row, col]) => row * this.size + col));
+        document.querySelectorAll('#originalGrid input').forEach((input, index) => {
+            input.classList.toggle('conflict', conflicting.has(index));
+        });
     }
 
     focusCell(index) {

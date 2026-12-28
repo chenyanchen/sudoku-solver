@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QApplication
 from backend.cv.detector import warp_grid
 from backend.ocr.cnn_digit_reader import CnnDigitReader
 from backend.ocr.pipeline import recognize
+from backend.solver.backtracking import solve_givens
 from screen_monitor.renderer import compute_hint_positions
 
 from . import ProcessingResult
@@ -95,8 +96,9 @@ def _processing_loop(
                 ))
                 continue
 
-            if result.solution is None:
-                LOGGER.info("Solve failed: status=%s givens=%d", result.status, givens)
+            solved = solve_givens(result.grid)
+            if solved.solution is None:
+                LOGGER.info("Solve failed: status=%s givens=%d", solved.status, givens)
                 result_holder.set(ProcessingResult(
                     corners=corners, warped=warped,
                     original_grid=result.grid,
@@ -105,14 +107,14 @@ def _processing_loop(
                 continue
 
             positioned = compute_hint_positions(
-                corners, result.hints, (0.0, 0.0), (1.0, 1.0),
+                corners, solved.hints, (0.0, 0.0), (1.0, 1.0),
             )
 
             result_holder.set(ProcessingResult(
                 corners=corners,
                 warped=warped,
                 original_grid=result.grid,
-                solved_grid=result.solution,
+                solved_grid=solved.solution,
                 hints=positioned,
                 givens=givens,
             ))

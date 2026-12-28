@@ -5,13 +5,41 @@ import type { Model } from './model.ts';
 import { rint } from './numeric.ts';
 
 const INPUT_SIZE = 384;
+const SIZES = [0, 6, 9, 16]; // classes of the size output (corner_cnn_arch.py)
 const REFINE_MARGIN = 0.25; // of the quad's extent, on each side
 const PAD_GRAY = 114;
 
-/** The grid's corners in image coordinates, or null if not a convex quad. */
-export async function predictCorners(model: Model, image: Mat): Promise<Quad | null> {
+export interface GridView {
+  corners: Quad; // TL, TR, BR, BL for an upright reader, in image coordinates
+  size: number; // cells per side; 0 when the image shows no grid
+}
+
+interface Pass {
+  corners: Quad; // TL, TR, BR, BL as the image shows them
+  turns: Float32Array;
+  sizes: Float32Array;
+}
+
+/** The grid in the image; null if the corners found are no quad. The model
+ * sees the whole image, then a crop around the corners it found; both views
+ * vote on the size and on the way up. */
+export async function findGrid(model: Model, image: Mat): Promise<GridView | null> {
+  const whole = await see(model, image);
+  if (!whole) return null;
+  const close = await seeAround(model, image, whole.corners);
+  const vote = (of: 'turns' | 'sizes'): number => {
+    const votes = close ? whole[of].map((p, i) => (p + close[of][i]) / 2) : whole[of];
+    return votes.indexOf(Math.max(...votes));
+  };
+  const { corners } = close ?? whole;
+  const turns = vote('turns'); // the corner that is the reader's top left
+  return { corners: [0, 1, 2, 3].map((i) => corners[(i + turns) % 4]) as Quad, size: SIZES[vote('sizes')] };
+}
+
+/** One pass over an image, or null if its corners are no convex quad. */
+async function see(model: Model, image: Mat): Promise<Pass | null> {
   const { blob, scale, left, top } = letterboxed(image);
-  const raw = await model(blob, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  const [raw, turns, sizes] = await model(blob, [1, 3, INPUT_SIZE, INPUT_SIZE]);
   const f = Math.fround;
   const at = (value: number, pad: number, limit: number): number =>
     Math.max(0, Math.min(f(f(f(value * INPUT_SIZE) - pad) / f(scale)), limit - 1));
@@ -19,13 +47,12 @@ export async function predictCorners(model: Model, image: Mat): Promise<Quad | n
     at(raw[2 * i], left, image.cols), at(raw[2 * i + 1], top, image.rows),
   ]) as Quad;
   if (!raw.every(Number.isFinite)) return null;
-  return scoped((s) => (opencv().isContourConvex(quadMat(s, corners)) ? corners : null));
+  return scoped((s) => (opencv().isContourConvex(quadMat(s, corners)) ? { corners, turns, sizes } : null));
 }
 
-/** Corners predicted again on a crop around `corners`, gray past the image's
- * edges: a corner that a screenshot cut off lies out there. Not always closer,
- * so callers keep both. */
-export async function refineCorners(model: Model, image: Mat, corners: Quad): Promise<Quad | null> {
+/** A pass over a crop around `corners`, gray past the image's edges: a corner
+ * that a screenshot cut off lies out there. */
+async function seeAround(model: Model, image: Mat, corners: Quad): Promise<Pass | null> {
   const xs = corners.map(([x]) => x);
   const ys = corners.map(([, y]) => y);
   const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
@@ -44,8 +71,8 @@ export async function refineCorners(model: Model, image: Mat, corners: Quad): Pr
     const crop = s.own(new cv.Mat(y1 - y0, x1 - x0, image.type(), new cv.Scalar(PAD_GRAY, PAD_GRAY, PAD_GRAY, 255)));
     const inside = s.own(crop.roi(new cv.Rect(left - x0, top - y0, w, h)));
     s.own(image.roi(new cv.Rect(left, top, w, h))).copyTo(inside);
-    const refined = await predictCorners(model, crop);
-    return refined && (refined.map(([x, y]): Point => [f(x + x0), f(y + y0)]) as Quad);
+    const pass = await see(model, crop);
+    return pass && { ...pass, corners: pass.corners.map(([x, y]): Point => [f(x + x0), f(y + y0)]) as Quad };
   });
 }
 

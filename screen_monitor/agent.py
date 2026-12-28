@@ -14,6 +14,7 @@ import numpy as np
 
 from backend.ocr.cnn_digit_reader import CnnDigitReader
 from backend.ocr.pipeline import Recognition, recognize
+from backend.solver.backtracking import Solved, solve_givens
 
 # Downscale frames wider than this before detection.  Detection only needs
 # to find grid corners; OCR always re-warps from the original full-res frame.
@@ -428,14 +429,14 @@ def _detection_frames(frame_bgra: np.ndarray) -> tuple[np.ndarray, np.ndarray, f
     return frame_bgr, detect_frame, ds
 
 
-def _payload(result: Recognition, min_givens: int) -> Optional[dict[str, Any]]:
+def _payload(result: Recognition, solved: Solved, min_givens: int) -> Optional[dict[str, Any]]:
     """Overlay payload for a unique reading, else None."""
-    if result.solution is None or result.givens < min_givens or not result.hints:
+    if solved.solution is None or result.givens < min_givens or not solved.hints:
         return None
     return {
         "original_grid": result.grid,
-        "solved_grid": result.solution,
-        "hints": result.hints,
+        "solved_grid": solved.solution,
+        "hints": solved.hints,
         "givens": result.givens,
         "metadata": result.metadata,
         "_timing": result.timing,
@@ -505,11 +506,14 @@ def _select_best_candidate(
             solve_hit = cached is not None
             if cached is None:
                 result = recognize(reader, warped)
-                payload = _payload(result, config.min_givens)
+                solve_start = time.perf_counter()
+                solved = solve_givens(result.grid)
+                result.timing["solve_ms"] = (time.perf_counter() - solve_start) * 1000.0
+                payload = _payload(result, solved, config.min_givens)
                 if payload is None and sum(result.timing.values()) > 500:
                     LOGGER.warning(
                         "slow failed recognition: %.0fms status=%s givens=%d",
-                        sum(result.timing.values()), result.status, result.givens,
+                        sum(result.timing.values()), solved.status, result.givens,
                     )
                 solve_cache.put(raw_sig, {"payload": payload})
             else:

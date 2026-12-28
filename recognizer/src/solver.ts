@@ -20,6 +20,18 @@ export function solveUnique(grid: Grid, maxNodes = MAX_NODES): { solution: Grid 
   return { solution: count === 1 ? found[0] : null, count };
 }
 
+export type Status = 'unique' | 'ambiguous' | 'unsolvable';
+
+/** What the solver says about givens; it never changes them. */
+export const statusOf = (grid: Grid): Status =>
+  (['unsolvable', 'unique', 'ambiguous'] as const)[solveUnique(grid).count];
+
+/** Cells whose value is in their row, column or box twice: the ones to check. */
+export function conflicts(grid: Grid): [number, number][] {
+  return grid.flatMap((row, r) => row.flatMap((value, c): [number, number][] =>
+    (value && !isValidPlacement(grid, r, c, value) ? [[r, c]] : [])));
+}
+
 /** The first solution found, or null. */
 export function solve(grid: Grid, maxNodes = MAX_NODES): Grid | null {
   return search(grid, 1, maxNodes).found[0] ?? null;
@@ -207,21 +219,14 @@ export function isValidPlacement(grid: Grid, row: number, col: number, value: nu
 }
 
 /** Whether `grid` is a 9x9 or 16x16 matrix of integers 0..size with no duplicate givens. */
-export function isValidGrid(grid: unknown): grid is Grid {
+/** Is this a 9x9 or 16x16 grid of 0..size? */
+export function isGrid(grid: unknown): grid is Grid {
   if (!Array.isArray(grid)) return false;
   const n = grid.length;
-  if (n !== 9 && n !== 16) return false;
-  for (const row of grid) {
-    if (!Array.isArray(row) || row.length !== n) return false;
-    for (const cell of row) {
-      if (typeof cell !== 'number' || !Number.isInteger(cell) || cell < 0 || cell > n) return false;
-    }
-  }
-  const typed = grid as Grid;
-  for (let r = 0; r < n; r++) {
-    for (let c = 0; c < n; c++) {
-      if (!isValidPlacement(typed, r, c, typed[r][c])) return false;
-    }
-  }
-  return true;
+  return (n === 9 || n === 16) && grid.every((row) => Array.isArray(row) && row.length === n
+    && row.every((cell) => Number.isInteger(cell) && cell >= 0 && cell <= n));
+}
+
+export function isValidGrid(grid: unknown): grid is Grid {
+  return isGrid(grid) && !conflicts(grid).length;
 }

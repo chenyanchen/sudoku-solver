@@ -1,8 +1,9 @@
-"""Corner regression CNN detector: locates 4 sudoku grid corners via ONNX."""
+"""Corner CNN detector: where a Sudoku grid is, which way up, and its size, via ONNX."""
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -10,8 +11,8 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from .detector import DetectionResult, warp_grid
-from .grid_detector import has_regular_grid_lines
+from .corner_cnn_arch import SIZES
+from .detector import DetectionResult
 
 LOGGER = logging.getLogger(__name__)
 
@@ -24,13 +25,13 @@ DEFAULT_CORNER_CNN_MODEL = (
 
 INPUT_SIZE = 256  # models exported without a fixed input side
 REFINE_MARGIN = 0.25  # of the quad's extent, on each side
-PAD_COLOR = (114, 114, 114)  # around the letterboxed image, and past its edges in refine()
+PAD_COLOR = (114, 114, 114)  # around the letterboxed image, and past the image's edges in a crop
 
 
 def crop_around(image: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """(crop, its top left corner in the image): `corners` and a margin, gray past the image's edges.
 
-    refine() and training (scripts/train_corner_cnn.py) must cut the same crops.
+    find() and training (scripts/train_corner_cnn.py) must cut the same crops.
     """
     x0, y0 = corners.min(axis=0)
     x1, y1 = corners.max(axis=0)
@@ -43,6 +44,16 @@ def crop_around(image: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.
         cv2.BORDER_CONSTANT, value=PAD_COLOR,
     )
     return crop, np.float32([x0, y0])
+
+
+@dataclass
+class GridView:
+    """A Sudoku grid as the Corner CNN sees it in an image."""
+
+    corners: np.ndarray  # TL, TR, BR, BL for an upright reader, in image coordinates
+    size: int  # cells per side: 6, 9 or 16; 0 when the image shows no grid
+    size_prob: float
+    turns_prob: float
 
 
 def reading_order(corners: np.ndarray, turns: int) -> np.ndarray:
@@ -62,10 +73,7 @@ def image_order(corners: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 class CornerCnnDetector:
-    """Detect sudoku grid corners using a lightweight regression CNN (ONNX).
-
-    Returns 4 corner coordinates (TL, TR, BR, BL) in original image space.
-    """
+    """Finds the Sudoku grid in an image with a small CNN (backend/cv/corner_cnn_arch.py)."""
 
     def __init__(
         self,
@@ -104,60 +112,45 @@ class CornerCnnDetector:
         LOGGER.info("Corner CNN detector loaded: %s", path.name)
 
     def detect(self, image: np.ndarray) -> DetectionResult | None:
-        corners = self.predict(image)
-        if corners is None:
+        view = self.find(image)
+        if view is None or not view.size:
             return None
-        # A plausible quadrilateral is not evidence of a Sudoku grid.
-        gray = cv2.cvtColor(warp_grid(image, corners), cv2.COLOR_BGR2GRAY)
-        if not has_regular_grid_lines(gray):
+        return DetectionResult(corners=view.corners, detector_name="corner_cnn")
+
+    def find(self, image: np.ndarray) -> GridView | None:
+        """The grid in `image`; None if the corners found are no quad.
+
+        The model sees the whole image, then a crop around the corners it found.
+        In the crop the grid fills most of the input: its corners are closer and
+        its digits large enough to tell which way up they are. The crop goes on
+        past the image's edges, in gray: a corner that a screenshot cut off lies
+        out there. Both views vote on the size and on the turns.
+        """
+        whole = self._see(image)
+        if whole is None:
             return None
+        corners, turns, sizes = whole
+        crop, offset = crop_around(image, corners)
+        close = self._see(crop)
+        if close is not None:
+            corners, turns, sizes = close[0] + offset, (turns + close[1]) / 2, (sizes + close[2]) / 2
+        turn, size = int(turns.argmax()), int(sizes.argmax())
+        return GridView(reading_order(corners, turn), SIZES[size], float(sizes[size]), float(turns[turn]))
 
-        return DetectionResult(
-            corners=corners,
-            detector_name="corner_cnn",
-        )
-
-    def predict(self, image: np.ndarray) -> np.ndarray | None:
-        """Predicted corners (TL, TR, BR, BL) in image coordinates, or None if not a convex quad."""
+    def _see(self, image: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+        """(corners as the image shows them, turns, sizes) of one pass, or None if the corners are no convex quad."""
         h_orig, w_orig = image.shape[:2]
         blob, scale, pad_x, pad_y = self._preprocess(image)
 
-        outputs = self._session.run(None, {self._input_name: blob})
-        raw = np.asarray(outputs[0])[0]  # shape: (8,)
-
-        # raw is [x_tl, y_tl, x_tr, y_tr, x_br, y_br, x_bl, y_bl] in [0, 1]
-        # relative to the letterboxed input
-        corners_norm = raw.reshape(4, 2)
-
-        # Map from letterbox space back to original image coords
-        corners_raw = np.zeros((4, 2), dtype=np.float32)
-        corners = np.zeros((4, 2), dtype=np.float32)
-        for i in range(4):
-            lbx = corners_norm[i, 0] * self._input_size
-            lby = corners_norm[i, 1] * self._input_size
-            corners_raw[i, 0] = (lbx - pad_x) / scale
-            corners_raw[i, 1] = (lby - pad_y) / scale
-            corners[i, 0] = max(0.0, min(corners_raw[i, 0], w_orig - 1))
-            corners[i, 1] = max(0.0, min(corners_raw[i, 1], h_orig - 1))
-
+        raw, turns, sizes = (np.asarray(output)[0] for output in self._session.run(
+            ["corners", "turns", "size"], {self._input_name: blob}))
+        # From [0, 1] in the letterboxed input back to the image.
+        corners_raw = (raw.reshape(4, 2) * self._input_size - np.float32([pad_x, pad_y])) / np.float32(scale)
+        corners = np.clip(corners_raw, 0, np.float32([w_orig - 1, h_orig - 1]))
         if not np.isfinite(corners_raw).all() or not cv2.isContourConvex(corners):
             return None
         self.last_confidence = self._geometric_confidence(corners_raw, corners, w_orig, h_orig)
-        return corners
-
-    def refine(self, image: np.ndarray, corners: np.ndarray) -> np.ndarray | None:
-        """Corners predicted again on a crop around `corners`, or None.
-
-        At 256px a grid that fills a small part of a photo spans a few
-        pixels per cell, and its corners can land a cell off; in the crop the
-        grid fills most of the input. The crop goes on past the image's edges,
-        in gray: a corner that a screenshot cut off lies out there, where the
-        first prediction cannot put it. Not always closer (some grids moved by
-        several percent on the training images), so callers keep both.
-        """
-        crop, offset = crop_around(image, corners)
-        refined = self.predict(crop)
-        return None if refined is None else refined + offset
+        return corners, turns, sizes
 
     @staticmethod
     def _geometric_confidence(

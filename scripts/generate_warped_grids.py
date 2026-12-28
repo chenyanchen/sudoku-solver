@@ -88,26 +88,20 @@ def main() -> int:
         grid = result.grid
         givens = result.givens
         avg_conf = result.metadata.get("average_confidence")
-        unique = result.solution is not None
-
-        # Priority score: 0.0 (needs review) → 1.0 (confident + unique reading).
-        # Not unique → 0.0; unique → scale by OCR confidence.
-        priority_score = round(float(avg_conf or 0) if unique else 0.0, 4)
+        priority_score = round(float(avg_conf or 0), 4)  # the lowest need review first
 
         ocr_data = {
             "grid": grid,
             "givens": givens,
             "confidence": avg_conf,
-            "unique": unique,
             "priority_score": priority_score,
         }
         (args.dst / f"{stem}_ocr.json").write_text(
             json.dumps(ocr_data, indent=2) + "\n"
         )
 
-        tag = "UNIQUE" if unique else "FAILED"
         manifest[warped_name] = img_path.name
-        print(f"  {tag:6s} {img_path.name:35s} conf={conf:.3f} givens={givens} score={priority_score}")
+        print(f"  {img_path.name:35s} conf={conf:.3f} givens={givens} score={priority_score}")
         success += 1
 
     # Write manifest.

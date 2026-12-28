@@ -22,7 +22,7 @@ _Avoid_: invalid (that is repeated digits only)
 ## Recognition
 
 **Reading**:
-The givens the site recognized in one upload, with whether they have a unique solution.
+The givens the site recognized in one upload. It is right when it matches the image; what the solver says of it is a separate matter.
 _Avoid_: result, recognition result
 
 **Misread**:
@@ -30,8 +30,11 @@ A cell whose reading differs from the digit in the image (including a missed or 
 _Avoid_: recognition error used for "ambiguous"
 
 **Unique reading**:
-A reading whose givens have exactly one solution; the recognizer's evidence that it read every digit right. It decides whether to trust or correct a reading, never whether a solution is shown.
-_Avoid_: solved (for this meaning)
+A reading whose givens have exactly one solution. The solver says so afterwards; it is no measure of the recognizer, and never chooses or changes a reading.
+_Avoid_: solved (for this meaning), correct reading
+
+**Conflict**:
+Two equal givens in one row, column or box. The site marks them for the uploader to check: a misread, or a player's mistake read exactly.
 
 **Correction**:
 The givens as edited by the uploader for a reading.
@@ -48,7 +51,7 @@ The share of distinct uploaded images that are solved uploads.
 The givens of a training or test image, transcribed from the image. It has at least one solution; several are allowed when the puzzle itself is ambiguous.
 
 **Grid corners**:
-The four corners of a puzzle's 9×9 grid in an image, as reviewed by a person. Every training image needs them.
+The four corners of a puzzle's grid in an image, as reviewed by a person, in reading order: the reader's top left first, however the image is turned. Every training image needs them.
 _Avoid_: predicted corners (a model's guess, never training data)
 
 **Synthetic image**:

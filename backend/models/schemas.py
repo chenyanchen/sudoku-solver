@@ -47,6 +47,11 @@ class SolveResponse(BaseModel):
         description="When ambiguous: the [row, col] of every empty cell whose value differs "
         "between solutions (null if that could not be settled in time)",
     )
+    conflicts: list[list[int]] | None = Field(
+        default=None,
+        description="When invalid: the [row, col] of every given that is in its row, column or box twice "
+        "(null if this is no 9x9 or 16x16 grid)",
+    )
 
 
 class RecognizeResponse(BaseModel):
@@ -61,7 +66,7 @@ class RecognizeResponse(BaseModel):
         default=None, description="Base64 encoded detected grid image"
     )
     detector_name: str | None = Field(
-        default=None, description="Grid detector that found the puzzle (opencv or corner_cnn)"
+        default=None, description="Grid detector that found the puzzle"
     )
     ocr_confidence: float | None = Field(
         default=None, description="Average OCR confidence"
@@ -75,11 +80,8 @@ class RecognizeResponse(BaseModel):
     ocr_latency_ms: float | None = Field(
         default=None, description="OCR stage latency in milliseconds"
     )
-    unique: bool = Field(
-        default=False, description="Whether the givens have exactly one solution: evidence they were read right"
-    )
     status: str | None = Field(
-        default=None, description="unique, ambiguous (several solutions) or unsolvable"
+        default=None, description="What the solver says of the givens: unique, ambiguous (several solutions) or unsolvable"
     )
 
 
