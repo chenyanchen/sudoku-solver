@@ -1,6 +1,7 @@
 """Train the 9x9 OCR CNN or Corner CNN on a Colab GPU runtime created by the Colab CLI.
 
-One command: create a runtime, clone the pushed HEAD, pull training images from
+One command: create a runtime, clone HEAD (commits that are not on GitHub go
+along as a git bundle, so nothing has to be pushed), pull training images from
 the data lake (scripts/sync_data.py), train N random seeds, export each, download everything to
 data/assets/runs/<tag>/ and stop the runtime (always, even on failure or
 Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
@@ -13,7 +14,7 @@ and the models with it.
 
 Needs:
     - Colab CLI (`uv tool install google-colab-cli`), authenticated.
-    - HEAD committed and pushed (the VM clones it from GitHub).
+    - HEAD committed, and its images and synthetic data pushed to the data lake.
     - HF_TOKEN from the environment, else from the macOS keychain (sync_data.py).
       It reaches the VM as an uploaded 0600 file, never as code: `colab exec`
       writes the code it runs (and `--env` values) to its local history log.
@@ -177,11 +178,26 @@ class Runtime:
         self.cli("download", "-s", self.name, remote, str(local), timeout=900)
 
 
+def bundle_unpushed(path: Path) -> bool:
+    """Write the commits of HEAD that no branch on origin has to `path`; False if there are none."""
+    if git("rev-list", "--count", "HEAD", "--not", "--remotes=origin") == "0":
+        return False
+    git("bundle", "create", "-q", str(path), "HEAD", "--not", "--remotes=origin")
+    return True
+
+
 def setup(rt: Runtime, sha: str, token: str, kind: Kind) -> None:
     log(f"cloning {sha[:7]} and installing deps")
+    fetch = ""
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = Path(tmp) / "head.bundle"
+        if bundle_unpushed(bundle):
+            log("sending the commits that are not on GitHub")
+            rt.upload(bundle, "/content/head.bundle")
+            fetch = " git fetch -q /content/head.bundle HEAD;"
     rt.sh(
         "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
-        f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO}; git checkout -q {sha};"
+        f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO};{fetch} git checkout -q {sha};"
         f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1"
     )
     with tempfile.NamedTemporaryFile("w", delete=False, prefix="hfenv-") as f:
@@ -250,7 +266,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             status = rt.sh(
                 "cat /content/logs/progress.txt;"
                 " for f in /content/logs/train_*.log; do"
-                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-80; done; true',
+                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-240; done; true',
                 quiet=True,
                 timeout=180,
             )
@@ -345,15 +361,15 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
     progress = (out_dir / "progress.txt").read_text() if (out_dir / "progress.txt").exists() else ""
     wall = dict(re.findall(r"END seed=(\d+) rc=\d+ wall_s=(\d+)", progress))
     print()
-    print(f"{'seed':>7} {'run_id':32} {'epochs':>6} {'best':>9} {'epoch_s':>7} {'wall_s':>6}  gate (pipeline/grid/fp_blank/missed givens)")
+    print(f"{'seed':>7} {'run_id':32} {'epochs':>6} {'best':>9} {'epoch_s':>7} {'wall_s':>6}  gate (images read exactly / digits in blanks / missed givens)")
     for seed in map(str, seeds):
         run = runs.get(seed)
         gate_path = out_dir / f"seed{seed}_gate.json"
         result = "no result"
         if gate_path.exists():
             g = json.loads(gate_path.read_text())["cnn"]
-            ok = g["pipeline_exact"] == g["images"]
-            result = (f"{'PASS' if ok else 'FAIL'} {g['pipeline_exact']}/{g['images']} grid {g['grid_exact']}"
+            ok = g["grid_exact"] == g["images"]
+            result = (f"{'PASS' if ok else 'FAIL'} {g['grid_exact']}/{g['images']}"
                       f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
         if run is None:
             print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {result}")
@@ -391,11 +407,9 @@ def main() -> int:
     if Path.cwd().resolve() != REPO_ROOT:
         raise SystemExit(f"Run from the repo root ({REPO_ROOT}).")
     if git("status", "--porcelain", "--untracked-files=no"):
-        raise SystemExit("Uncommitted changes: the VM trains the pushed HEAD, so commit and push first.")
+        raise SystemExit("Uncommitted changes: the VM trains HEAD, so commit first.")
     sha = git("rev-parse", "HEAD")
     git("fetch", "-q", "origin")
-    if not git("branch", "-r", "--contains", sha):
-        raise SystemExit(f"HEAD {sha[:7]} is not on origin; push it first (the VM clones from GitHub).")
     token = hf_token()
     seeds = random.SystemRandom().sample(range(10**6), args.seeds)
     tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
