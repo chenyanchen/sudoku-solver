@@ -123,6 +123,7 @@ test('readings deduplicate images in R2 and stats count each image by its latest
 
   const fixed = EMPTY_GRID.map((row) => row.slice());
   fixed[0][0] = 5;
+  fixed[0][8] = 5; // a player's mistake in the image: the correction is kept all the same
   fb = await worker.fetch(new Request('https://api.test/api/v1/sudoku:feedback', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -1,7 +1,7 @@
 // Cloudflare Worker API for Sudoku Solver (browser-recognition architecture).
 // Stores readings/corrections/rescores in D1 and deduplicated upload images in R2.
 
-import { conflicts, isGrid, isValidGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
+import { conflicts, isGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
 import {
   addCorrection,
   addReading,
@@ -200,7 +200,8 @@ async function handleFeedback(request: Request, env: Env, cors: Record<string, s
   }
   const token = typeof body?.token === 'string' ? body.token : '';
   const grid = body?.grid?.cells;
-  if (!token || !isValidGrid(grid)) {
+  // What the image shows counts: a player's mistake may repeat a digit.
+  if (!token || !isGrid(grid)) {
     return json({ detail: 'Invalid Sudoku grid' }, 422, cors);
   }
   const stored = await addCorrection(env.DB, token, grid);
