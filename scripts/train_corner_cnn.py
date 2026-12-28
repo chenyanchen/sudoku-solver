@@ -353,9 +353,15 @@ class CornerDataset:
         self.impl = _Impl()
 
 
+def memory_format(device):
+    """Channels last on CUDA, where that and `amp` halve a step's time on a T4; MPS cannot train with it."""
+    torch, _, _ = _import_torch()
+    return torch.channels_last if torch.device(device).type == "cuda" else torch.preserve_format
+
+
 def to_input(images, device):
     """uint8 batch -> float32 in [0, 1] on the device."""
-    return images.to(device).float() / 255.0
+    return images.to(device, memory_format=memory_format(device)).float() / 255.0
 
 
 def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = False):
@@ -515,7 +521,8 @@ def main() -> int:
     val_loaders = {name: DataLoader(data, batch_size=args.batch_size) for name, data in val_sets.items()}
 
     from backend.cv.corner_cnn_arch import create_corner_model
-    model = create_corner_model(args.arch, pretrained=args.pretrained).to(device)
+    model = create_corner_model(args.arch, pretrained=args.pretrained)
+    model = model.to(device, memory_format=memory_format(device))
     head = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
 
     # Phase 1: freeze backbone
