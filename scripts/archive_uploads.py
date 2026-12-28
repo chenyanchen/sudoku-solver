@@ -5,7 +5,7 @@
 The Worker keeps new images in R2, whose free tier is small and shared. Each
 image is copied to the private Hugging Face dataset as it was uploaded, and
 leaves R2 only once the dataset lists it with the SHA-256 it is named by.
-.github/workflows/archive.yml runs it weekly, and pages.yml before a rescore.
+.github/workflows/archive.yml runs it daily, and pages.yml before a rescore.
 """
 
 from __future__ import annotations
