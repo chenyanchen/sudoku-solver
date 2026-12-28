@@ -4,62 +4,118 @@ Reads a Sudoku puzzle from an image and shows a solution; the uploader corrects 
 
 ## Puzzle
 
+**Grid**:
+The square of cells a **puzzle** is laid out in, as an image shows it.
+_Avoid_: board, table
+
+**Size**:
+The number of cells along one side of a **grid**: 9 for a 9×9.
+_Avoid_: size for a length in pixels (that is a side)
+
+**Digit**:
+The value a cell can hold, from 1 to the **size** of its **grid**. In a 16×16, 10 to 16 may be printed as the letters A to G and are digits all the same.
+_Avoid_: number, symbol, letter
+
 **Givens**:
-The digits printed in the puzzle's cells as they appear in the image, whoever wrote them there.
+The **digits** entered in a **grid** as the image shows them, whether printed with the **puzzle** or filled in by a player: an image often does not tell the two apart. **Pencil marks** and the sums of a killer's cages are not givens.
 _Avoid_: clues, numbers
 
+**Blank**:
+A cell without a given. It may still hold **pencil marks**.
+_Avoid_: empty cell
+
+**Pencil mark**:
+A small **digit** a player notes in a cell as one it might hold.
+_Avoid_: candidate (a digit the solver has not ruled out), note
+
+**Puzzle**:
+A set of **givens** together with the rules its **solution** must keep.
+_Avoid_: board, grid (for this meaning)
+
+**Variant**:
+A **puzzle** whose rules differ from the classic ones, such as killer or jigsaw. Its **givens** are read like any other's.
+
 **Solution**:
-A full grid that keeps every given and repeats no digit in a row, column or box. A puzzle may have none, one, or several.
+A full **grid** that keeps every given and the rules of the **puzzle**; the classic rules repeat no **digit** in a row, column or box. A puzzle may have none, one, or several.
+
+**Unique puzzle**:
+A **puzzle** with exactly one **solution**.
+_Avoid_: unique reading, solved (for this meaning)
 
 **Ambiguous puzzle**:
-A puzzle whose givens have more than one solution. It is still solvable: any of its solutions answers it.
+A **puzzle** with more than one **solution**. It is still solvable: any of its solutions answers it.
 _Avoid_: multiple solutions error, unsolved
 
 **Unsolvable puzzle**:
-A puzzle whose givens have no solution.
-_Avoid_: invalid (that is repeated digits only)
+A **puzzle** with no **solution**. **Conflicts** are one cause of it, not the only one.
+_Avoid_: invalid, no solution (as a status)
+
+**Conflict**:
+Two equal **givens** in one row, column or box. The site marks them for the uploader to check: a **misread**, or a player's mistake read exactly.
 
 ## Recognition
 
+**Recognition**:
+The whole way from an image to a **reading**. It ends there: solving comes after it and never chooses, scores or changes a reading.
+_Avoid_: OCR, detection; recognition for reading the digits alone
+
+**Corner CNN**:
+The model that finds the **grid** in an image: its **corners** in **reading order** and its **size**, or that there is none.
+_Avoid_: detector, grid CNN
+
+**Digit CNN**:
+The model that reads the cells of a **grid** found by the **Corner CNN**: a **digit** or a **blank** for each. There is one for 9×9 and one for 16×16.
+_Avoid_: OCR, OCR model, CNN (both models are CNNs)
+
+**Corners**:
+The four outer corners of a **grid** in an image, in **reading order**.
+
+**Reading order**:
+The order of a **grid's** **corners** as someone reading its **digits** sees them: top left, top right, bottom right, bottom left, however the image is turned.
+_Avoid_: orientation (the EXIF tag of a photo)
+
 **Reading**:
-The givens the site recognized in one upload. It is right when it matches the image; what the solver says of it is a separate matter.
+The **givens** recognized in one image. Whether its **puzzle** is unique, ambiguous or unsolvable is no measure of it.
 _Avoid_: result, recognition result
 
+**Exact reading**:
+A **reading** that matches the image in every cell. This is the only measure of **recognition**.
+_Avoid_: correct reading, solved (for this meaning)
+
 **Misread**:
-A cell whose reading differs from the digit in the image (including a missed or invented given). Distinct from an ambiguous puzzle: a correct reading can be ambiguous, and a misread can still have a solution.
+A cell whose **reading** differs from the image, a missed or invented given included. An exact reading can be of an **ambiguous puzzle**, and a reading with a misread can still have a **solution**.
 _Avoid_: recognition error used for "ambiguous"
 
-**Unique reading**:
-A reading whose givens have exactly one solution. The solver says so afterwards; it is no measure of the recognizer, and never chooses or changes a reading.
-_Avoid_: solved (for this meaning), correct reading
+## Site
 
-**Conflict**:
-Two equal givens in one row, column or box. The site marks them for the uploader to check: a misread, or a player's mistake read exactly.
+**Upload**:
+An image a visitor gave the site to read.
 
 **Correction**:
-The givens as edited by the uploader for a reading.
+The **givens** as edited by the uploader for a **reading**.
 
 **Solved upload**:
-An uploaded image whose latest reading has a solution and was not corrected.
+An **upload** whose latest **reading** has a **solution** and was not corrected.
 
 **Solve rate**:
-The share of distinct uploaded images that are solved uploads.
+The share of distinct **uploads** that are **solved uploads**. It tells how the site serves its visitors, not how exact its **recognition** is.
+_Avoid_: accuracy
 
 ## Training data
 
 **Label**:
-The givens of a training or test image, transcribed from the image. It has at least one solution; several are allowed when the puzzle itself is ambiguous.
+The **givens** of a training or test image, transcribed from the image by a person. It has at least one **solution**; several are allowed when the **puzzle** itself is ambiguous.
 
-**Grid corners**:
-The four corners of a puzzle's grid in an image, as reviewed by a person, in reading order: the reader's top left first, however the image is turned. Every training image needs them.
+**Reviewed corners**:
+The **corners** of a **grid** as checked by a person. Every training image needs them.
 _Avoid_: predicted corners (a model's guess, never training data)
 
 **Synthetic image**:
-A generated puzzle image with known grid corners. Used only for training, never to choose or release a model.
+A generated image of a **puzzle**, with known **corners** and **givens**. Used only for training, never to choose or release a model.
 
 **Release gate**:
-The set of labeled images a model must read exactly before it can be released.
+The labeled images of which a model must give an **exact reading**, every one, before it can be released.
 
 **Test set**:
-Labeled images kept apart from training and from the release gate, used only to report how a model does on images it has never been tuned on.
+Labeled images kept apart from training and from the **release gate**, used only to report how a model does on images it has never been tuned on.
 _Avoid_: validation set (a slice of the training images)
