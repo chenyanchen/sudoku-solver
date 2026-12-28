@@ -1,7 +1,9 @@
-"""Train corner regression CNN for sudoku grid detection.
+"""Train the Corner CNN: a sudoku grid's corners, which way up it is, and its size (0: no grid).
 
 Trains on the reviewed corners in data/labels/sudoku_corners.csv and the source
-images under data/raw/images/ (including the gitignored local/).
+images under data/raw/images/ (including the gitignored local/). Corner labels
+start at the grid's top left as it is read, so they give its turns too; what
+lies beside the grid in the same images shows what is no grid.
 
 Usage:
     uv run --extra ml python scripts/train_corner_cnn.py [--version X.Y.Z]
@@ -10,11 +12,13 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import random
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -25,12 +29,14 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.corner_cnn_detector import crop_around
+from backend.cv.corner_cnn_arch import SIZES
+from backend.cv.corner_cnn_detector import crop_around, image_order
 from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
 from scripts._provenance import file_sha256, file_sha256_many, git_state
 from scripts._tracking import use_repo_mlruns
 
 DEFAULT_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
+LABELS_16X16 = REPO_ROOT / "data" / "labels" / "sudoku16_labels.json"
 
 
 def _import_torch():
@@ -50,6 +56,19 @@ INPUT_SIZE = 256  # default; --input-size
 CUT_RATIO, CUT_MAX = 0.4, 0.1  # close views cropped into the grid, and how far (a cell is 0.11)
 ROUGH = 0.1  # error of the first quad's corners, as a part of the grid's extent
 CLOSE_DRAWS = 5  # close views cached per real image
+FLIP_RATIO, TURN_RATIO, COVER_RATIO = 0.25, 0.5, 0.15  # of augmented images
+MIN_BESIDE = 0.12  # smallest part of an image that shows what lies beside its grid
+MORE_GRIDS = {"paper-booklet-easy-1-angle.webp", "upload-317be342.jpg", "upload-5da866f1.jpg"}  # beside their grid lies another
+SYNTH_VAL_EVERY = 30  # synthetic images held out for val: the real ones have hardly any 16x16
+VIEW_WEIGHT = 0.5  # of the turns and size losses, next to the corners
+
+
+@dataclass(frozen=True)
+class Sample:
+    path: Path
+    corners: np.ndarray  # as read (TL, TR, BR, BL), normalized
+    size: int = 9
+    twin: bool = False  # a page with two whole grids
 
 
 def _letterbox(image: np.ndarray, size: int = INPUT_SIZE) -> tuple[np.ndarray, float, float, float]:
@@ -85,21 +104,64 @@ def _corners_to_letterbox(
     return lb.astype(np.float32)
 
 
+def cover_corner(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """A floating window over one of the grid's corners, up to 2.5 cells in: phones put them on the screen."""
+    size = image.shape[0]
+    cell = max(1.0, float(np.ptp(pts, axis=0).max()) / 9)
+    k = random.randrange(4)
+    inward = np.sign(pts.mean(axis=0) - pts[k])
+    near = pts[k] + inward * [random.uniform(0.3, 2.5) * cell, random.uniform(0.3, 2.5) * cell]
+    far = near - inward * [random.uniform(2, 6) * cell, random.uniform(2, 6) * cell]
+    x0, y0 = np.clip(np.minimum(near, far), 0, size).astype(int)
+    x1, y1 = np.clip(np.maximum(near, far), 0, size).astype(int)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return image
+    if random.random() < 0.5:  # a picture: a piece of this image, its colours changed
+        sx, sy = random.randrange(size * 3 // 4), random.randrange(size * 3 // 4)
+        window = cv2.resize(image[sy:sy + size // 4, sx:sx + size // 4], (x1 - x0, y1 - y0))
+        window = np.clip(window * np.random.uniform(0.2, 1.1, 3), 0, 255)
+    else:
+        window = np.random.uniform(0, 255, 3) + np.linspace(-1, 1, y1 - y0)[:, None, None] * np.random.uniform(-60, 60, 3)
+        window = np.clip(np.broadcast_to(window, (y1 - y0, x1 - x0, 3)), 0, 255)
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    radius = min(int(random.uniform(0, 0.8) * cell), (x1 - x0) // 2, (y1 - y0) // 2)
+    cv2.rectangle(mask, (radius, 0), (x1 - x0 - 1 - radius, y1 - y0 - 1), 1, -1)
+    cv2.rectangle(mask, (0, radius), (x1 - x0 - 1, y1 - y0 - 1 - radius), 1, -1)
+    for cx in (radius, x1 - x0 - 1 - radius):
+        for cy in (radius, y1 - y0 - 1 - radius):
+            cv2.circle(mask, (cx, cy), radius, 1, -1)
+    image = image.copy()
+    image[y0:y1, x0:x1][mask > 0] = window.astype(np.uint8)[mask > 0]
+    return image
+
+
+def quarter_turns(image: np.ndarray, pts: np.ndarray, turns: int) -> tuple[np.ndarray, np.ndarray]:
+    """A square image and its pixel points, turned clockwise."""
+    side = image.shape[0] - 1
+    for _ in range(turns % 4):
+        pts = np.stack([side - pts[:, 1], pts[:, 0]], axis=1)
+    return np.ascontiguousarray(np.rot90(image, -turns)), pts
+
+
 def _apply_augmentation(
-    image: np.ndarray, corners: np.ndarray, flip: bool = True
-) -> tuple[np.ndarray, np.ndarray]:
+    image: np.ndarray, corners: np.ndarray, twin: bool = False, grid: bool = True,
+) -> tuple[np.ndarray, np.ndarray, bool]:
     """Apply geometric + photometric augmentation to image and corners.
 
     Args:
         image: (size, size, 3) uint8 letterboxed image
-        corners: (4, 2) normalized [0,1] in letterbox space
-        flip: also mirror half of the images
+        corners: (4, 2) normalized [0,1] in letterbox space, as read
+        twin: two grids; the label is the first in reading order, so the page is not mirrored or turned
+        grid: there is a grid at `corners`
 
     Returns:
-        (augmented_image, augmented_corners)
+        (augmented_image, augmented_corners, mirrored)
     """
     h, w = image.shape[:2]
     pts = corners.copy() * np.array([w, h], dtype=np.float32)
+
+    if grid and random.random() < COVER_RATIO:
+        image = cover_corner(image, pts)
 
     # Random perspective
     if random.random() < 0.5:
@@ -126,12 +188,15 @@ def _apply_augmentation(
         pts_h = np.hstack([pts, np.ones((4, 1), dtype=np.float32)])
         pts = (M @ pts_h.T).T
 
-    # Horizontal flip
-    if flip and random.random() < 0.5:
+    # Horizontal flip. Mirrored digits say nothing about which way up the grid is.
+    mirrored = not twin and random.random() < FLIP_RATIO
+    if mirrored:
         image = cv2.flip(image, 1)
-        pts[:, 0] = w - pts[:, 0]
+        pts[:, 0] = w - 1 - pts[:, 0]
         # Swap TL<->TR, BL<->BR
         pts = pts[[1, 0, 3, 2]]
+    if not twin and random.random() < TURN_RATIO:
+        image, pts = quarter_turns(image, pts, random.randint(1, 3))
 
     # Clamp and re-normalize
     pts[:, 0] = np.clip(pts[:, 0], 0, w - 1)
@@ -152,17 +217,18 @@ def _apply_augmentation(
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
 
-    return image, corners_out.astype(np.float32)
+    return image, corners_out.astype(np.float32), mirrored
 
 
-def load_dataset(corners_path: Path, images_dir: Path = DATA_IMAGE_DIR):
-    """Return [(image_path, corners_4x2_normalized)]; every labeled image must exist."""
+def load_dataset(corners_path: Path, images_dir: Path = DATA_IMAGE_DIR) -> list[Sample]:
+    """The labeled images; every one must exist."""
     paths = {p.name: p for p in images_dir.rglob("*") if p.is_file()}
+    sixteen = {Path(name).name for name in json.loads(LABELS_16X16.read_text())}
     samples = []
     for name, corners in load_corner_labels(corners_path).items():
         if name not in paths:
             raise FileNotFoundError(f"Image for corner label not found under {images_dir}: {name}")
-        samples.append((paths[name], corners))
+        samples.append(Sample(paths[name], corners, 16 if name in sixteen else 9))
     return samples
 
 
@@ -174,21 +240,34 @@ def split_dataset(samples, labels_path: Path, val_ratio: float, seed: int):
     more data is compared with the previous one on the same val images.
     """
     grids = {Path(name).name: json.dumps(grid) for name, grid in json.loads(labels_path.read_text()).items()}
-    groups = {grids.get(path.name, path.name) for path, _ in samples}
+    groups = {grids.get(s.path.name, s.path.name) for s in samples}
 
     def draw(group: str) -> float:
         return int(hashlib.sha256(f"{seed}:{group}".encode()).hexdigest()[:8], 16) / 2**32
 
     val_groups = {g for g in groups if draw(g) < val_ratio}
-    train = [s for s in samples if grids.get(s[0].name, s[0].name) not in val_groups]
-    val = [s for s in samples if grids.get(s[0].name, s[0].name) in val_groups]
+    train = [s for s in samples if grids.get(s.path.name, s.path.name) not in val_groups]
+    val = [s for s in samples if grids.get(s.path.name, s.path.name) in val_groups]
     return train, val
 
 
-def load_synthetic(synth_dir: Path):
-    """[(image_path, corners)] from scripts/synth_corner_data.py output."""
-    return [(synth_dir / "images" / name, corners)
+def load_synthetic(synth_dir: Path) -> list[Sample]:
+    """scripts/synth_corner_data.py output."""
+    with (synth_dir / "labels.csv").open(newline="") as stream:
+        views = {row["image"]: (int(row["size"]), row["twin"] == "1") for row in csv.DictReader(stream)}
+    return [Sample(synth_dir / "images" / name, corners, *views[name])
             for name, corners in load_corner_labels(synth_dir / "labels.csv").items()]
+
+
+def beside_grid(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> np.ndarray | None:
+    """A strip of the image above, below, left or right of the grid: keypads, text, no grid. None if all are small."""
+    h, w = image.shape[:2]
+    pts = corners * [w, h]
+    x0, y0 = np.clip(np.floor(pts.min(axis=0)), 0, [w, h]).astype(int)
+    x1, y1 = np.clip(np.ceil(pts.max(axis=0)), 0, [w, h]).astype(int)
+    strips = [s for s in (image[:y0], image[y1:], image[:, :x0], image[:, x1:])
+              if s.shape[0] * s.shape[1] >= MIN_BESIDE * h * w]
+    return rng.choice(strips) if strips else None
 
 
 def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
@@ -222,37 +301,54 @@ def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tu
 
 
 class CornerDataset:
-    """PyTorch Dataset for corner regression; images are letterboxed once and cached.
+    """PyTorch Dataset for the Corner CNN; images are letterboxed once and cached.
 
     `close(i)` says which samples are cached as close_view(), drawn from `rng`.
-    Synthetic pages with two grids are labeled with the first in reading order,
-    so they are not mirrored (`flip`).
+    With `beside`, samples are what lies beside their grids instead: no grid.
+    `turns` turns every image clockwise (val; training turns them at random).
+
+    Items are (image, corners as the image shows them, turns, index of the
+    size in SIZES); turns is -1 where the image does not tell.
     """
 
-    def __init__(self, samples, augment: bool, size: int = INPUT_SIZE, close=lambda i: False,
-                 rng: random.Random | None = None, flip: bool = True):
+    def __init__(self, samples: list[Sample], augment: bool, size: int = INPUT_SIZE, close=lambda i: False,
+                 rng: random.Random | None = None, beside: bool = False, turns: int = 0):
         torch, _, Dataset = _import_torch()
         cache = []
-        for i, (img_path, corners) in enumerate(samples):
-            image = cv2.imread(str(img_path))
+        for i, sample in enumerate(samples):
+            image, corners, grid_size = cv2.imread(str(sample.path)), sample.corners, sample.size
             if image is None:
-                raise FileNotFoundError(f"Cannot read: {img_path}")
-            if close(i):
+                raise FileNotFoundError(f"Cannot read: {sample.path}")
+            if beside and sample.path.name in MORE_GRIDS:
+                continue
+            if beside:
+                image, grid_size = beside_grid(image, corners, rng), 0
+                if image is None:
+                    continue
+            elif close(i) and grid_size:
                 image, corners = close_view(image, corners, rng)
             h, w = image.shape[:2]
             padded, scale, pad_x, pad_y = _letterbox(image, size)
-            cache.append((padded, _corners_to_letterbox(corners, w, h, scale, pad_x, pad_y, size)))
+            corners = _corners_to_letterbox(corners, w, h, scale, pad_x, pad_y, size)
+            if turns:
+                padded, corners = quarter_turns(padded, corners * size, turns)
+                corners = (corners / size).astype(np.float32)
+            cache.append((padded, corners, grid_size, sample.twin))
 
         class _Impl(Dataset):
             def __len__(self):
                 return len(cache)
 
             def __getitem__(self, idx):
-                padded, lb_corners = cache[idx]
+                padded, lb_corners, grid_size, twin = cache[idx]
+                mirrored = False
                 if augment:
-                    padded, lb_corners = _apply_augmentation(padded, lb_corners, flip)
+                    padded, lb_corners, mirrored = _apply_augmentation(padded, lb_corners, twin, grid=grid_size > 0)
+                lb_corners, turned = image_order(lb_corners)
                 # HWC BGR → CHW RGB; to_input() scales it on the device, where that is cheap.
-                return torch.from_numpy(padded[:, :, ::-1].transpose(2, 0, 1).copy()), torch.from_numpy(lb_corners.flatten())
+                return (torch.from_numpy(padded[:, :, ::-1].transpose(2, 0, 1).copy()),
+                        torch.from_numpy(lb_corners.flatten()),
+                        turned if grid_size and not mirrored else -1, SIZES.index(grid_size))
 
         self.impl = _Impl()
 
@@ -262,8 +358,23 @@ def to_input(images, device):
     return images.to(device).float() / 255.0
 
 
-def heatmap_loss(model, images, targets, sigma: float):
-    """Coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style).
+def model_loss(model, images, corners, turns, sizes, sigma: float):
+    """(loss, predicted corners, turns, size indices). Images without a grid have no corners to learn."""
+    torch, _, _ = _import_torch()
+
+    heatmaps, turn_logits, size_logits = model.logits(images)
+    per_image, predicted = heatmap_loss(heatmaps, corners, sigma)
+    has_grid = (sizes != 0).to(per_image.dtype)
+    told = (turns >= 0).to(per_image.dtype)
+    entropy = torch.nn.functional.cross_entropy
+    turn_loss = (entropy(turn_logits, turns.clamp_min(0), reduction="none") * told).sum() / told.sum().clamp_min(1)
+    loss = (per_image * has_grid).sum() / has_grid.sum().clamp_min(1)
+    loss = loss + VIEW_WEIGHT * (turn_loss + entropy(size_logits, sizes))
+    return loss, predicted, turn_logits.argmax(1), size_logits.argmax(1)
+
+
+def heatmap_loss(heatmaps, targets, sigma: float):
+    """Per image, coordinate L1 in heatmap pixels plus KL from a Gaussian at each corner (DSNT-style).
 
     The L1 is on the mean of the whole heatmap, which pulls stray peaks in; the
     corners returned are the ones the exported model gives.
@@ -271,17 +382,17 @@ def heatmap_loss(model, images, targets, sigma: float):
     torch, _, _ = _import_torch()
     from backend.cv.corner_cnn_arch import peak_argmax, soft_argmax
 
-    coords, prob = soft_argmax(model.heatmaps(images))
+    coords, prob = soft_argmax(heatmaps)
     n, k, h, w = prob.shape
     target = targets.view(n, k, 2)
     scale = torch.tensor([w, h], dtype=coords.dtype, device=coords.device)
-    coord_loss = (torch.abs(coords - target) * scale).sum(-1).mean()
+    coord_loss = (torch.abs(coords - target) * scale).sum(-1).mean(-1)
     xs = torch.arange(w, dtype=prob.dtype, device=prob.device) + 0.5
     ys = torch.arange(h, dtype=prob.dtype, device=prob.device) + 0.5
     tx, ty = (target[..., 0] * w)[..., None, None], (target[..., 1] * h)[..., None, None]
     gauss = torch.exp(-((xs[None, None, None, :] - tx) ** 2 + (ys[None, None, :, None] - ty) ** 2) / (2 * sigma ** 2))
     gauss = gauss / gauss.sum(dim=(-2, -1), keepdim=True).clamp_min(1e-12)
-    kl = (gauss * (torch.log(gauss.clamp_min(1e-12)) - torch.log(prob.clamp_min(1e-12)))).sum(dim=(-2, -1)).mean()
+    kl = (gauss * (torch.log(gauss.clamp_min(1e-12)) - torch.log(prob.clamp_min(1e-12)))).sum(dim=(-2, -1)).mean(-1)
     return coord_loss + kl, peak_argmax(prob.detach()).flatten(1)
 
 
@@ -326,7 +437,7 @@ def compute_metrics(pred: np.ndarray, target: np.ndarray, size: int = INPUT_SIZE
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Train the Corner CNN")
-    parser.add_argument("--arch", default="heatmap", help="regress, heatmap or tiny_<w4>-<w8>-<w16>-<w32> (corner_cnn_arch)")
+    parser.add_argument("--arch", default="heatmap", help="heatmap or tiny_<w4>-<w8>-<w16>-<w32> (corner_cnn_arch)")
     parser.add_argument("--input-size", type=int, default=INPUT_SIZE, help="Letterboxed input side, a multiple of 32")
     parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True,
                         help="ImageNet weights for the MobileNetV3 archs (tiny_ always trains from scratch)")
@@ -372,40 +483,33 @@ def main() -> int:
     samples = load_dataset(args.corners)
     train_samples, val_samples = split_dataset(samples, args.labels, args.val_ratio, args.seed)
     synth_samples = load_synthetic(args.synth) if args.synth else []
+    synth_val, synth_samples = synth_samples[::SYNTH_VAL_EVERY], [
+        s for i, s in enumerate(synth_samples) if i % SYNTH_VAL_EVERY]
     size = args.input_size
     # Every real image is seen whole and close up, real_repeat times each; every other synthetic one is close up.
     rng = random.Random(args.seed)
     whole = CornerDataset(train_samples, augment=True, size=size).impl
     close = [CornerDataset(train_samples, augment=True, size=size, close=lambda i: True, rng=rng).impl
              for _ in range(min(CLOSE_DRAWS, args.real_repeat))]
-    train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])]
+    beside = [CornerDataset(train_samples, augment=True, size=size, rng=rng, beside=True).impl for _ in range(3)]
+    train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])] + beside
     if synth_samples:
-        train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng,
-                                        flip=False).impl)
+        train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng).impl)
     # Augmentation keeps a Colab GPU waiting. Workers are forked there; on macOS each would copy the cache.
     workers = {"num_workers": 2, "persistent_workers": True} if device.type == "cuda" else {}
     train_loader = DataLoader(ConcatDataset(train_sets), batch_size=args.batch_size, shuffle=True, **workers)
-    val_loader = DataLoader(  # whole images first, then their close views
-        ConcatDataset([
-            CornerDataset(val_samples, augment=False, size=size).impl,
-            CornerDataset(val_samples, augment=False, size=size, close=lambda i: True, rng=rng).impl,
-        ]),
-        batch_size=args.batch_size, shuffle=False, num_workers=0,
-    )
+    val_sets = {"whole": {}, "close": {"close": lambda i: True}, "beside": {"beside": True}}
+    for name in ("whole", "close"):
+        val_sets |= {f"{name}_{turns}": {**val_sets[name], "turns": turns} for turns in (1, 2, 3)}
+    val_sets = {name: CornerDataset(val_samples, augment=False, size=size, rng=random.Random(args.seed), **options).impl
+                for name, options in val_sets.items()}
+    if synth_val:
+        val_sets["synth"] = CornerDataset(synth_val, augment=False, size=size, close=lambda i: i % 2, rng=rng).impl
+    val_loaders = {name: DataLoader(data, batch_size=args.batch_size) for name, data in val_sets.items()}
 
     from backend.cv.corner_cnn_arch import create_corner_model
     model = create_corner_model(args.arch, pretrained=args.pretrained).to(device)
     head = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
-
-    if args.arch != "regress":  # heatmap and tiny_ archs
-        def step(images, targets):
-            return heatmap_loss(model, images, targets, args.heatmap_sigma)
-    else:
-        smooth_l1 = torch.nn.SmoothL1Loss()
-
-        def step(images, targets):
-            preds = model(images)
-            return smooth_l1(preds, targets), preds
 
     # Phase 1: freeze backbone
     for param in model.backbone.parameters():
@@ -434,6 +538,7 @@ def main() -> int:
             "num_train": len(train_samples),
             "num_val": len(val_samples),
             "num_synth": len(synth_samples),
+            "num_synth_val": len(synth_val),
             "real_repeat": args.real_repeat,
             "input_size": size,
             "pretrained": args.pretrained and not args.arch.startswith("tiny_"),
@@ -443,7 +548,7 @@ def main() -> int:
         tags = {
             **git_tags,
             "corners_sha256": file_sha256(args.corners),
-            "images_sha256": file_sha256_many(path for path, _ in samples),
+            "images_sha256": file_sha256_many(s.path for s in samples),
         }
         if args.synth:
             tags["synth_labels_sha256"] = file_sha256(args.synth / "labels.csv")
@@ -451,8 +556,8 @@ def main() -> int:
         if git_diff:
             mlflow.log_text(git_diff, "git_diff.patch")
         mlflow.log_dict({
-            "train": sorted(path.name for path, _ in train_samples),
-            "val": sorted(path.name for path, _ in val_samples),
+            "train": sorted(s.path.name for s in train_samples),
+            "val": sorted(s.path.name for s in val_samples),
         }, "split.json")
 
         best_score = -1.0
@@ -468,10 +573,9 @@ def main() -> int:
 
             model.train()
             train_loss = 0.0
-            for images, targets in train_loader:
-                images, targets = to_input(images, device), targets.to(device)
+            for images, *targets in train_loader:
                 optimizer.zero_grad(set_to_none=True)
-                loss, _ = step(images, targets)
+                loss, *_ = model_loss(model, to_input(images, device), *(t.to(device) for t in targets), args.heatmap_sigma)
                 loss.backward()
                 optimizer.step()
                 train_loss += loss.item()
@@ -479,34 +583,42 @@ def main() -> int:
             scheduler.step()
 
             model.eval()
-            all_preds, all_targets = [], []
-            val_loss = 0.0
+            results, losses = {}, []  # per val set: corners, turns and size indices, each (predicted, true)
             with torch.no_grad():
-                for images, targets in val_loader:
-                    images, targets = to_input(images, device), targets.to(device)
-                    loss, preds = step(images, targets)
-                    val_loss += loss.item()
-                    all_preds.append(preds.cpu().numpy())
-                    all_targets.append(targets.cpu().numpy())
-            val_loss /= max(1, len(val_loader))
-            preds, targets, n = np.concatenate(all_preds), np.concatenate(all_targets), len(val_samples)
-            metrics = compute_metrics(preds[:n], targets[:n], size)
-            metrics["close_warp_iou"] = compute_metrics(preds[n:], targets[n:], size)["warp_iou"]
-            score = (metrics["warp_iou"] + metrics["close_warp_iou"]) / 2
+                for name, loader in val_loaders.items():
+                    batches = []
+                    for images, *targets in loader:
+                        targets = [t.to(device) for t in targets]
+                        loss, *predicted = model_loss(model, to_input(images, device), *targets, args.heatmap_sigma)
+                        if name in ("whole", "close"):
+                            losses.append(loss.item())
+                        batches.append([t.cpu().numpy() for t in (*predicted, *targets)])
+                    corners_p, turns_p, sizes_p, corners_t, turns_t, sizes_t = map(np.concatenate, zip(*batches))
+                    results[name] = (corners_p, corners_t), (turns_p, turns_t), (sizes_p, sizes_t)
+            val_loss = float(np.mean(losses))
+            metrics = compute_metrics(*results["whole"][0], size)
+            metrics["close_warp_iou"] = compute_metrics(*results["close"][0], size)["warp_iou"]
+            real = [r for name, r in results.items() if name.startswith(("whole", "close"))]
+            metrics["turns_acc"] = float(np.mean([np.mean(p == t) for _, (p, t), _ in real]))
+            for name in ("whole", "close", "beside", "synth"):
+                if name in results:
+                    p, t = results[name][2]
+                    metrics[f"size_acc_{name}"] = float(np.mean(p == t))
+            sizes_acc = [v for k, v in metrics.items() if k.startswith("size_acc_")]
+            score = float(np.mean([metrics["warp_iou"], metrics["close_warp_iou"], metrics["turns_acc"], np.mean(sizes_acc)]))
             epoch_duration = time.time() - epoch_start
 
             print(
                 f"epoch={epoch:03d} train_loss={train_loss:.4f} val_loss={val_loss:.4f} "
                 f"corner_mae={metrics['corner_mae']:.4f} warp_iou={metrics['warp_iou']:.4f} "
-                f"close_warp_iou={metrics['close_warp_iou']:.4f} "
+                f"close_warp_iou={metrics['close_warp_iou']:.4f} turns={metrics['turns_acc']:.4f} "
+                f"sizes={'/'.join(f'{v:.3f}' for v in sizes_acc)} "
                 f"({epoch_duration:.0f}s)", flush=True,
             )
             mlflow.log_metrics({
                 "train_loss_epoch": train_loss,
                 "val_loss": val_loss,
-                "corner_mae": metrics["corner_mae"],
-                "warp_iou": metrics["warp_iou"],
-                "close_warp_iou": metrics["close_warp_iou"],
+                **metrics,
                 "score": score,
                 "lr": optimizer.param_groups[0]["lr"],
                 "epoch_duration_sec": epoch_duration,

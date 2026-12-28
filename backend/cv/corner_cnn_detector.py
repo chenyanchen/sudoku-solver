@@ -45,6 +45,22 @@ def crop_around(image: np.ndarray, corners: np.ndarray) -> tuple[np.ndarray, np.
     return crop, np.float32([x0, y0])
 
 
+def reading_order(corners: np.ndarray, turns: int) -> np.ndarray:
+    """Corners as the image shows them (TL, TR, BR, BL) -> as an upright reader names them.
+
+    `turns`: which of them is the reader's top left; also how many quarter
+    turns clockwise the grid lies from upright.
+    """
+    return np.roll(corners, -turns, axis=0)
+
+
+def image_order(corners: np.ndarray) -> tuple[np.ndarray, int]:
+    """The inverse of reading_order: (corners as the image shows them, turns). Pixels, not normalized."""
+    right = corners[1] + corners[2] - corners[0] - corners[3]  # along the grid's rows
+    turns = int(np.rint(np.arctan2(right[1], right[0]) / (np.pi / 2))) % 4
+    return np.roll(corners, turns, axis=0), turns
+
+
 class CornerCnnDetector:
     """Detect sudoku grid corners using a lightweight regression CNN (ONNX).
 

@@ -1,4 +1,4 @@
-"""Export corner regression CNN checkpoint to ONNX format."""
+"""Export a Corner CNN checkpoint to ONNX: outputs `corners`, `turns` and `size` (corner_cnn_arch)."""
 
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def export_checkpoint(args: argparse.Namespace) -> Path:
     payload = torch.load(args.checkpoint, map_location="cpu")
     input_size = payload.get("input_size", 256)
 
-    model = create_corner_model(payload.get("arch", "regress"), pretrained=False)
+    model = create_corner_model(payload["arch"], pretrained=False)
     model.load_state_dict(payload["state_dict"])
     model.eval()
 
@@ -53,7 +53,7 @@ def export_checkpoint(args: argparse.Namespace) -> Path:
         dummy,
         str(args.output),
         input_names=["input"],
-        output_names=["corners"],
+        output_names=["corners", "turns", "size"],
         dynamic_shapes=({0: batch_dim},),
         dynamic_axes=None,
         opset_version=args.opset,

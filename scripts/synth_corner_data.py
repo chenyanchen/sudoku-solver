@@ -1,4 +1,4 @@
-"""Render synthetic Sudoku images with exact grid corners for Corner CNN training.
+"""Render synthetic Sudoku images with exact grid corners and size for Corner CNN training.
 
 Each image is a grid (random line weights, colors, fonts, shading, highlights)
 on a page with the distractors real images have: keypads, neighbouring grids,
@@ -8,9 +8,13 @@ aligned, any crop); half are "photos" (page on a background, perspective,
 rotation, paper bend, uneven light, glare, moiré, blur, noise). Corners are the
 centres of the grid's outer lines, mapped through every geometric step.
 
+Most grids are 9x9, some 16x16 or 6x6. On some pages there is no Sudoku grid but
+a table with another number of rows or columns, text, or nothing (size 0).
+
 Usage:
-    uv run --extra ml python scripts/synth_corner_data.py --count 6000 --seed 4 --out data/assets/synth_corner_v3
-Writes <out>/images/*.jpg and <out>/labels.csv (the sudoku_corners.csv schema).
+    uv run --extra ml python scripts/synth_corner_data.py --count 7000 --seed 5 --out data/assets/synth_corner_v4
+Writes <out>/images/*.jpg and <out>/labels.csv (the sudoku_corners.csv schema, plus the
+grid's `size` and `twin`: 1 with two whole grids on the page).
 """
 
 from __future__ import annotations
@@ -44,6 +48,8 @@ FONT_NAMES = [
     "NotoSans-Regular", "NotoSans-Bold", "NotoSerif-Regular", "Ubuntu-R", "Ubuntu-B", "FreeSans", "FreeSerif",
     "Roboto-Regular", "Roboto-Bold",
 ]
+SIZE_SHARES = {9: 0.7, 16: 0.12, 6: 0.08, 0: 0.1}
+BOXES = {6: (3, 2), 9: (3, 3), 16: (4, 4)}  # columns and rows of a box
 _FONT_EXTS = {".ttf", ".ttc", ".otf"}
 _SKIP_FONT_TOKENS = ("emoji", "symbol", "math", "dingbat", "webding", "wingding")
 
@@ -133,7 +139,9 @@ class Renderer:
         return {"paper": paper, "ink": ink, "dark": dark}
 
     def draw_grid(self, page: np.ndarray, x0: float, y0: float, cell: float, st: dict, distractor: bool = False) -> None:
-        """Draw a 9x9 grid whose outer line centres are at x0, y0 .. x0 + 9 cell."""
+        """Draw a grid whose outer line centres are at x0, y0 .. x0 + n cell."""
+        n = self.size
+        bw, bh = BOXES[n]
         r, s = self.rng, 4  # supersampling shift for anti-aliased lines
         thin = max(1.0, cell * self.u(0.015, 0.05))
         thick = thin * self.u(1.0, 3.5) if self.p(0.85) else thin
@@ -149,15 +157,17 @@ class Renderer:
         tint = self.color(st["ink"], 0)
         mix = lambda a: tuple(int(t * a + p * (1 - a)) for t, p in zip(tint, st["paper"]))
         if self.p(0.25):  # alternating box shading
-            for b in range(9):
-                if b % 2 == 0:
-                    box(b % 3 * 3, b // 3 * 3, b % 3 * 3 + 3, b // 3 * 3 + 3, mix(self.u(0.06, 0.18)))
+            shade = mix(self.u(0.06, 0.18))
+            for by in range(n // bh):
+                for bx in range(n // bw):
+                    if (bx + by) % 2 == 0:
+                        box(bx * bw, by * bh, bx * bw + bw, by * bh + bh, shade)
         if self.p(0.35):  # selection highlights: row, column, box, cell
-            rr, cc = r.integers(9), r.integers(9)
+            rr, cc = r.integers(n), r.integers(n)
             light = mix(self.u(0.08, 0.2))
-            box(0, rr, 9, rr + 1, light)
-            box(cc, 0, cc + 1, 9, light)
-            box(cc // 3 * 3, rr // 3 * 3, cc // 3 * 3 + 3, rr // 3 * 3 + 3, light)
+            box(0, rr, n, rr + 1, light)
+            box(cc, 0, cc + 1, n, light)
+            box(cc // bw * bw, rr // bh * bh, cc // bw * bw + bw, rr // bh * bh + bh, light)
             box(cc, rr, cc + 1, rr + 1, self.color((250, 200, 90), 30) if self.p(0.5) else mix(self.u(0.25, 0.45)))
         page[:] = np.asarray(img)
 
@@ -166,12 +176,15 @@ class Renderer:
             cv2.line(page, (int(p[0] * 2 ** s), int(p[1] * 2 ** s)), (int(q[0] * 2 ** s), int(q[1] * 2 ** s)),
                      colour[::-1] if False else colour, max(1, int(round(w))), cv2.LINE_AA, s)
 
-        for k in range(10):
-            w = outer if k in (0, 9) else thick if k % 3 == 0 else thin
-            colour = st["ink"] if k % 3 == 0 else thin_ink
-            ext = outer / 2 if k in (0, 9) else 0
-            line((x0 + k * cell, y0 - ext), (x0 + k * cell, y0 + 9 * cell + ext), w, colour)
-            line((x0 - ext, y0 + k * cell), (x0 + 9 * cell + ext, y0 + k * cell), w, colour)
+        for k in range(n + 1):
+            ext = outer / 2 if k in (0, n) else 0
+            for step, vertical in ((bw, True), (bh, False)):
+                w = outer if k in (0, n) else thick if k % step == 0 else thin
+                colour = st["ink"] if k % step == 0 else thin_ink
+                if vertical:
+                    line((x0 + k * cell, y0 - ext), (x0 + k * cell, y0 + n * cell + ext), w, colour)
+                else:
+                    line((x0 - ext, y0 + k * cell), (x0 + n * cell + ext, y0 + k * cell), w, colour)
 
         # Digits.
         img = Image.fromarray(page)
@@ -181,14 +194,16 @@ class Renderer:
         f = self.font(size, fpath)
         given_ink = st["ink"] if self.p(0.6) else self.color((20, 20, 20) if not st["dark"] else (230, 230, 230), 10)
         user_ink = self.color((40, 90, 210), 25)
-        density = self.u(0.22, 0.5)
-        for rr in range(9):
-            for cc in range(9):
+        density = self.u(0.22, 0.85 if self.p(0.3) else 0.5)
+        letters = n == 16 and self.p(0.7)  # else 10 to 16 are written out
+        for rr in range(n):
+            for cc in range(n):
                 cx, cy = x0 + (cc + 0.5) * cell, y0 + (rr + 0.5) * cell
                 if r.random() < density:
-                    d = str(r.integers(1, 10))
+                    value = int(r.integers(1, n + 1))
+                    d = "ABCDEFG"[value - 10] if letters and value > 9 else str(value)
                     colour = user_ink if r.random() < 0.15 else given_ink
-                    dr.text((cx, cy), d, font=f, fill=colour, anchor="mm")
+                    dr.text((cx, cy), d, font=f if len(d) == 1 else self.font(int(size * 0.7), fpath), fill=colour, anchor="mm")
                     if r.random() < 0.04:
                         rad = cell * 0.35
                         dr.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], outline=self.color((60, 80, 200), 40),
@@ -198,6 +213,33 @@ class Renderer:
                     for m in r.choice(9, r.integers(1, 5), replace=False):
                         dr.text((cx + (m % 3 - 1) * cell * 0.3, cy + (m // 3 - 1) * cell * 0.3), str(m + 1), font=sf,
                                 fill=thin_ink, anchor="mm")
+        page[:] = np.asarray(img)
+
+    def draw_other(self, page: np.ndarray, x0: float, y0: float, g: float, st: dict) -> None:
+        """No Sudoku grid within g x g from x0, y0: a table of another shape, text, or nothing."""
+        r = self.rng
+        kind = r.choice(["table", "table", "text", "nothing"])
+        img = Image.fromarray(page)
+        dr = ImageDraw.Draw(img)
+        if kind == "text":
+            self.text_block(dr, x0, y0, g, g, st["ink"], g * self.u(0.05, 0.12))
+        elif kind == "table":
+            while True:
+                cols, rows = int(r.integers(2, 21)), int(r.integers(2, 21))
+                if cols != rows or cols not in BOXES:
+                    break
+            cell = g / max(cols, rows)
+            wide = cell * self.u(1, 2.5) if self.p(0.3) and cols * 2.5 < rows else cell
+            f = self.font(max(6, int(cell * self.u(0.35, 0.7))))
+            filled, black = self.u(0, 0.9), self.u(0.1, 0.35) if self.p(0.3) else 0.0  # black: a crossword
+            numbers = self.p(0.6)
+            for i in range(rows):
+                for j in range(cols):
+                    at = [x0 + j * wide, y0 + i * cell, x0 + (j + 1) * wide, y0 + (i + 1) * cell]
+                    dr.rectangle(at, outline=st["ink"], width=max(1, int(cell * 0.03)), fill=st["ink"] if r.random() < black else None)
+                    if r.random() < filled:
+                        d = str(r.integers(1, 32)) if numbers else "ABCDEFGHIKLMNOPRSTUVWXYZ"[r.integers(24)]
+                        dr.text(((at[0] + at[2]) / 2, (at[1] + at[3]) / 2), d, font=f, fill=st["ink"], anchor="mm")
         page[:] = np.asarray(img)
 
     # ----- page ----------------------------------------------------------
@@ -214,11 +256,11 @@ class Renderer:
             yy += line_h * self.u(1.2, 1.8)
 
     def page(self) -> tuple[np.ndarray, np.ndarray]:
-        """A page with one target grid; returns (RGB page, 4x2 corners)."""
+        """A page with one target grid of self.size; returns (RGB page, 4x2 corners)."""
         r = self.rng
         st = self.style()
-        cell = self.u(18, 70)
-        g = 9 * cell
+        g = 9 * self.u(18, 70)
+        cell = g / (self.size or 9)
         tight = self.p(0.1)
         ml, mr, mt, mb = ((self.u(0, 0.02) * g for _ in range(4)) if tight
                           else (self.u(0.03, 1.2) * g for _ in range(4)))
@@ -233,7 +275,8 @@ class Renderer:
             mb = max(mb, g * self.u(0.2, 0.45))
         # A second whole grid of the same size. The label is the first in reading
         # order, so whole ones come below or to the right only.
-        twin = None if tight or keypad or not self.p(0.4) else r.choice(["below", "right"])
+        twin = None if tight or keypad or not self.size or not self.p(0.4) else r.choice(["below", "right"])
+        self.twin = bool(twin)
         twin_gap = self.u(0.2, 3) * cell
         if twin == "below":
             mb = twin_gap + g + self.u(0.03, 0.8) * g
@@ -308,7 +351,7 @@ class Renderer:
             shift = self.u(-0.02, 0.02) * g
             self.draw_grid(page, *((x0 + shift, y0 + g + twin_gap) if twin == "below" else (x0 + g + twin_gap, y0 + shift)),
                            cell, style, distractor=True)
-        if not tight and self.p(0.3):  # neighbouring grid, cut by the page edge
+        if self.size and not tight and self.p(0.3):  # neighbouring grid, cut by the page edge
             side = self.rng.choice(["l", "r", "t", "b"])
             off = self.u(0.15, 0.6 if side in "lr" else 3) * cell
             room = {"l": ml, "r": mr, "t": mt, "b": mb}[side] - off
@@ -327,8 +370,11 @@ class Renderer:
             colour = self.color(st["ink"], 60) if self.p(0.5) else self.color((60, 140, 60), 40)
             dr.rounded_rectangle([x0 - m, y0 - m, x0 + g + m, y0 + g + m], radius=self.u(0, m), outline=colour, width=fw)
             page[:] = np.asarray(img)
-        self.draw_grid(page, x0, y0, cell, st)
-        if self.p(0.12):  # rounded outer corners mask out the corner tips
+        if self.size:
+            self.draw_grid(page, x0, y0, cell, st)
+        else:
+            self.draw_other(page, x0, y0, g, st)
+        if self.size and self.p(0.12):  # rounded outer corners mask out the corner tips
             rad = cell * self.u(0.1, 0.4)
             for cx, cy in ((x0, y0), (x0 + g, y0), (x0 + g, y0 + g), (x0, y0 + g)):
                 sx, sy = (1 if cx == x0 else -1), (1 if cy == y0 else -1)
@@ -426,6 +472,8 @@ class Renderer:
         return np.clip(f, 0, 255).astype(np.uint8)
 
     def sample(self) -> tuple[np.ndarray, np.ndarray]:
+        """(RGB image, corners); then self.size is the grid's (0 for none), and self.twin says if there are two."""
+        self.size = int(self.rng.choice(list(SIZE_SHARES), p=list(SIZE_SHARES.values())))
         page, corners = self.page()
         photo = self.p(0.5)
         if photo:
@@ -465,13 +513,13 @@ def _render(seed: int, indices: range, out: Path, font_dirs: list[Path]) -> list
         bgr = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
         cv2.imwrite(str(out / "images" / name), bgr, [cv2.IMWRITE_JPEG_QUALITY, int(rng.integers(55, 96))])
         norm = np.clip(corners / [w, h], 0, 1)
-        rows.append([name] + [f"{v:.6f}" for v in norm.flatten()])
+        rows.append([name] + [f"{v:.6f}" for v in norm.flatten()] + [str(renderer.size), str(int(renderer.twin))])
     return rows
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Render synthetic Sudoku images with exact corners")
-    parser.add_argument("--count", type=int, default=6000)
+    parser.add_argument("--count", type=int, default=7000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=REPO_ROOT / "data" / "synth_corner")
     parser.add_argument("--workers", type=int, default=os.cpu_count())
@@ -487,7 +535,7 @@ def main() -> int:
         rows = [row for job in jobs for row in job.result()]
     with (args.out / "labels.csv").open("w", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(["image", "x_tl", "y_tl", "x_tr", "y_tr", "x_br", "y_br", "x_bl", "y_bl"])
+        writer.writerow(["image", "x_tl", "y_tl", "x_tr", "y_tr", "x_br", "y_br", "x_bl", "y_bl", "size", "twin"])
         writer.writerows(rows)
     return 0
 

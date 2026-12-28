@@ -254,5 +254,85 @@
   "local/upload-d8e0a2d2.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-12; not redistributable, gitignored", "sha256": "d8e0a2d2e94e21051b063e888b163ab5cdf207785d981e0d2ac3a9aaf1eeea58"},
   "local/upload-d65239f2.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-14; not redistributable, gitignored", "sha256": "d65239f2c28163298b242b60d55f1e9a12c4539fa9ae744dd49524d480233392"},
   "local/upload-ab2c0ac0.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-17; not redistributable, gitignored", "sha256": "ab2c0ac0fe58c34388c827db1e88acf7f4e2a091cce39dc2763f407bc57ffa9a"},
-  "local/upload-c8c7a265.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-10; not redistributable, gitignored", "sha256": "c8c7a26560a947bfba485e3bea04dfbaea81822e0480d7e24fa1b82f0b4e43fb"}
+  "local/upload-c8c7a265.png": {"source": "assistant_visual_review", "note": "upload to the public site on 2026-12-10; not redistributable, gitignored", "sha256": "c8c7a26560a947bfba485e3bea04dfbaea81822e0480d7e24fa1b82f0b4e43fb"},
+  "local/upload-05873dfd.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "05873dfd052a6bc2c44d0046b98900d698a8fb12a75385be57eb261c87e23fad"
+  },
+  "local/upload-0b18a882.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "0b18a8823d330d6c2e333302ea3c193cf84626aa98d831f9efc9b32bc97825d8"
+  },
+  "local/upload-f288bcec.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "f288bcece1cb2f2c3f7b9e45a9d707e786f95e3a90e8322b8c0c39db78414693"
+  },
+  "local/upload-fa3c6400.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "fa3c6400314d42398125c711a6f46abcc32fbce7a6696ec7d24770f8c1fa878d"
+  },
+  "local/upload-13cb3298.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "13cb3298f8f305de85b7ceaa1beb43bbdd06ae0f19652e3aec81091319280991"
+  },
+  "local/upload-3d8f5e73.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "3d8f5e73d017139ebb276f0d8fa38b000e3b6b23677cea7875f36a880e0e8ad0"
+  },
+  "local/upload-d2f130fc.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "d2f130fcb99f8bf71e83f1e3d183bdbe8aa35756fd2076fed29e535237bf7b93"
+  },
+  "local/upload-1617af6f.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "1617af6f960b3970bc3b95f3c867afcfdde69980c26f26d4fe2961e87b60a2db"
+  },
+  "local/upload-c93c5d73.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "c93c5d7389638b45f3ece00f9c68aeb84518c4a166adf6da9b35bd3f717fad80"
+  },
+  "local/upload-e4379a51.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "e4379a51a351668966642bf4f3cbc8fff5dc3d0273f242f8441776b6c45a65f1"
+  },
+  "local/upload-25fcf358.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "25fcf358823d156bef50fa59a5e89fe2028919acdd07beb68f0bc8441531aa61"
+  },
+  "local/upload-cb269e54.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "cb269e54b9a723883dc7298de4f832bf0d15cb69925c3355e6b4e7002fe756a7"
+  },
+  "local/upload-d8beb44b.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "d8beb44b81ab203b3dce38dc3ca36dce70c7f12eb82cd700aa5a43b0e8aa63d9"
+  },
+  "local/upload-110ed42d.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "110ed42d943b356ed61d7e4d7c97373a72936d2138aea834a8ed1775a98ab884"
+  },
+  "local/upload-e1afb4e2.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-25; not redistributable, gitignored",
+    "sha256": "e1afb4e233bfd2310dd75d402fdd571b18fe27f29625cda713a2949447bb366d"
+  },
+  "local/upload-f4f27609.jpg": {
+    "source": "assistant_visual_review",
+    "note": "upload to the public site on 2026-12-26; not redistributable, gitignored",
+    "sha256": "f4f27609aaa59f8d6aa4efba2214a6fe0fe295c2f572d95c58f5b4de148d2c5b"
+  }
 }

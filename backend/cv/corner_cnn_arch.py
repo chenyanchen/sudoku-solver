@@ -1,14 +1,19 @@
 """Corner CNN architectures for sudoku grid detection.
 
-Both take a letterboxed RGB image and output 8 values in [0, 1]:
-(x_tl, y_tl, x_tr, y_tr, x_br, y_br, x_bl, y_bl) relative to the input.
+All take a letterboxed RGB image and give (`CornerCNN.forward`):
 
-- ``regress`` (training versions 1.x): MobileNetV3-Small, global average
-  pooling and a regression head. Pooling discards where features are, so the
-  corners are coarse.
-- ``heatmap`` (2.x): the same backbone with a small FPN to stride 4, one
-  heatmap per corner, and a soft-argmax around each heatmap's peak that
-  turns it into sub-pixel coordinates.
+- ``corners`` (N, 8), in [0, 1] relative to the input: the grid's corners as
+  the image shows them, (x_tl, y_tl, x_tr, y_tr, x_br, y_br, x_bl, y_bl).
+- ``turns`` (N, 4): probabilities that the first of them is, for an upright
+  reader, the grid's top left, top right, bottom right or bottom left corner.
+  See `reading_order`.
+- ``size`` (N, len(SIZES)): probabilities of the grid's size, 0 for no grid.
+
+Archs:
+
+- ``heatmap`` (training versions 2.x): MobileNetV3-Small with a small FPN to
+  stride 4, one heatmap per corner, and a soft-argmax around each heatmap's
+  peak that turns it into sub-pixel coordinates.
 - ``tiny_<w4>-<w8>-<w16>-<w32>`` (3.x): the heatmap head on a small
   depthwise-separable backbone trained from scratch, with the given widths at
   strides 4 to 32 (two convs each, after a stride-2 stem to 16 channels).
@@ -16,11 +21,15 @@ Both take a letterboxed RGB image and output 8 values in [0, 1]:
   looks like a box corner inside it. A ``_ctx`` suffix adds context at
   stride 32 (dilated separable convs and a global-pool branch): without it
   the tiny nets placed corners on a keypad next to the grid.
+
+``turns`` and ``size`` (5.x) come from the stride-32 features, pooled over the
+image: they cost the corners nothing and almost no time.
 """
 
 from __future__ import annotations
 
-ARCHS = ("regress", "heatmap", "tiny_16-32-64-128", "tiny_16-32-64-128_ctx")
+ARCHS = ("heatmap", "tiny_16-32-64-128", "tiny_16-32-64-128_ctx")
+SIZES = (0, 6, 9, 16)  # classes of the ``size`` output; 0 is no grid
 FPN_CHANNELS = 64
 TINY_FPN_CHANNELS = 32
 PEAK_RADIUS = 4  # in heatmap pixels: four sigmas of the training target
@@ -69,32 +78,8 @@ def peak_argmax(prob):
     return torch.stack([x, y], dim=-1)
 
 
-def create_corner_model(arch: str = "regress", pretrained: bool = True):
+def create_corner_model(arch: str = "heatmap", pretrained: bool = True):
     timm, torch, nn, F = _import()
-    if arch == "regress":
-        backbone = timm.create_model("mobilenetv3_small_100", pretrained=pretrained, num_classes=0)
-        feature_dim = backbone.num_features
-
-        class CornerRegressionCNN(nn.Module):
-            def __init__(self):
-                super().__init__()
-                self.backbone = backbone
-                self.pool = nn.AdaptiveAvgPool2d(1)
-                self.head = nn.Sequential(
-                    nn.Linear(feature_dim, 64),
-                    nn.ReLU(inplace=True),
-                    nn.Dropout(0.2),
-                    nn.Linear(64, 8),
-                    nn.Sigmoid(),
-                )
-
-            def forward(self, x):
-                features = self.backbone.forward_features(x)
-                features = self.pool(features).flatten(1)
-                return self.head(features)
-
-        return CornerRegressionCNN()
-
     if arch == "heatmap":
         backbone = timm.create_model(
             "mobilenetv3_small_100", pretrained=pretrained, features_only=True, out_indices=(1, 2, 3, 4),
@@ -167,9 +152,9 @@ def _tiny_backbone(widths: list[int], context: bool = False):
 
 def _heatmap_model(backbone, channels, fpn_channels: int):
     """An FPN from `backbone`'s strides 4-32 features to one heatmap per corner at stride 4."""
-    _, _, nn, F = _import()
+    _, torch, nn, F = _import()
 
-    class CornerHeatmapCNN(nn.Module):
+    class CornerCNN(nn.Module):
         def __init__(self):
             super().__init__()
             self.backbone = backbone
@@ -180,18 +165,26 @@ def _heatmap_model(backbone, channels, fpn_channels: int):
                 nn.ReLU(inplace=True),
                 nn.Conv2d(fpn_channels, 4, 1),
             )
+            self.view = nn.Sequential(  # of the whole image: turns and size
+                nn.Linear(2 * channels[-1], 64),
+                nn.ReLU(inplace=True),
+                nn.Linear(64, 4 + len(SIZES)),
+            )
 
-        def heatmaps(self, x):
-            """Per-corner logits at stride 4."""
+        def logits(self, x):
+            """(per-corner heatmaps at stride 4, turns, size), all as logits."""
             features = self.backbone(x)
             y = self.lateral[-1](features[-1])
             for feature, lateral in zip(reversed(features[:-1]), reversed(self.lateral[:-1])):
                 y = F.interpolate(y, size=feature.shape[-2:], mode="bilinear", align_corners=False)
                 y = y + lateral(feature)
-            return self.head(y)
+            deep = features[-1]
+            view = self.view(torch.cat([deep.mean((2, 3)), deep.amax((2, 3))], dim=1))
+            return self.head(y), view[:, :4], view[:, 4:]
 
         def forward(self, x):
-            _, prob = soft_argmax(self.heatmaps(x))
-            return peak_argmax(prob).flatten(1)
+            heatmaps, turns, size = self.logits(x)
+            _, prob = soft_argmax(heatmaps)
+            return peak_argmax(prob).flatten(1), turns.softmax(1), size.softmax(1)
 
-    return CornerHeatmapCNN()
+    return CornerCNN()

@@ -26,7 +26,7 @@ def test_parse_args_defaults_to_opset_18(monkeypatch):
 
 
 def test_export_model_uses_dynamic_shapes(monkeypatch, tmp_path: Path):
-    payload = {"state_dict": {}, "input_size": 256}
+    payload = {"state_dict": {}, "arch": "heatmap", "input_size": 256}
     checkpoint = tmp_path / "checkpoint.pt"
     output = tmp_path / "model.onnx"
     checkpoint.write_bytes(b"stub")
@@ -66,7 +66,7 @@ def test_export_model_uses_dynamic_shapes(monkeypatch, tmp_path: Path):
 
 
 def test_export_checkpoint_rejects_opset_mismatch(monkeypatch, tmp_path: Path):
-    payload = {"state_dict": {}, "input_size": 256}
+    payload = {"state_dict": {}, "arch": "heatmap", "input_size": 256}
     checkpoint = tmp_path / "checkpoint.pt"
     output = tmp_path / "model.onnx"
     checkpoint.write_bytes(b"stub")
@@ -95,3 +95,24 @@ def test_export_checkpoint_rejects_opset_mismatch(monkeypatch, tmp_path: Path):
 
     with pytest.raises(RuntimeError, match="Expected ONNX opset 18, got 19"):
         export_corner_cnn_onnx.export_checkpoint(args)
+
+
+def test_exported_outputs_are_the_models(tmp_path: Path):
+    ort = pytest.importorskip("onnxruntime")
+    import numpy as np
+    import torch
+
+    from backend.cv.corner_cnn_arch import create_corner_model
+
+    arch = "tiny_16-32-64-128_ctx"
+    model = create_corner_model(arch).eval()
+    checkpoint, output = tmp_path / "checkpoint.pt", tmp_path / "model.onnx"
+    torch.save({"state_dict": model.state_dict(), "arch": arch, "input_size": 128}, checkpoint)
+    export_corner_cnn_onnx.export_checkpoint(argparse.Namespace(checkpoint=checkpoint, output=output, opset=18))
+
+    session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
+    assert [o.name for o in session.get_outputs()] == ["corners", "turns", "size"]
+    image = torch.rand(1, 3, 128, 128)
+    with torch.no_grad():
+        for expected, got in zip(model(image), session.run(None, {"input": image.numpy()})):
+            np.testing.assert_allclose(got, expected.numpy(), atol=1e-4)

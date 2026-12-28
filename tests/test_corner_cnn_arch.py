@@ -3,18 +3,21 @@ from __future__ import annotations
 import pytest
 import torch
 
-from backend.cv.corner_cnn_arch import ARCHS, create_corner_model, peak_argmax, soft_argmax
+from backend.cv.corner_cnn_arch import ARCHS, SIZES, create_corner_model, peak_argmax, soft_argmax
 
 
 @pytest.mark.parametrize("arch", ARCHS)
-def test_model_outputs_8_corner_values_in_unit_range(arch):
+def test_model_outputs_corners_turns_and_size(arch):
     model = create_corner_model(arch, pretrained=False).eval()
 
     with torch.no_grad():
-        outputs = model(torch.randn(2, 3, 256, 256))
+        corners, turns, size = model(torch.randn(2, 3, 256, 256))
 
-    assert outputs.shape == (2, 8)
-    assert ((outputs >= 0) & (outputs <= 1)).all()
+    assert corners.shape == (2, 8)
+    assert ((corners >= 0) & (corners <= 1)).all()
+    assert turns.shape == (2, 4) and size.shape == (2, len(SIZES))
+    for probabilities in (turns, size):
+        assert torch.allclose(probabilities.sum(1), torch.ones(2))
 
 
 def test_soft_argmax_finds_a_sharp_peak():
@@ -42,9 +45,9 @@ def test_tiny_model_takes_any_multiple_of_32():
     model = create_corner_model("tiny_16-32-64-128").eval()
 
     with torch.no_grad():
-        outputs = model(torch.randn(1, 3, 384, 384))
+        corners, _, _ = model(torch.randn(1, 3, 384, 384))
 
-    assert outputs.shape == (1, 8)
+    assert corners.shape == (1, 8)
 
 
 @pytest.mark.parametrize("arch", ["tiny_16-32-64", "tiny_16-32-64-128_wide"])
