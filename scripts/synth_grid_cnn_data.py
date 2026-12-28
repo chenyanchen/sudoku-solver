@@ -1,4 +1,4 @@
-"""Render synthetic Sudoku images with exact grid corners and size for Corner CNN training.
+"""Render synthetic Sudoku images with exact grid corners and size for Grid CNN training.
 
 Each image is a grid (random line weights, colors, fonts, shading, highlights)
 on a page with the distractors real images have: keypads, neighbouring grids,
@@ -13,7 +13,7 @@ rows of separate tiles. On some pages there is no grid of these sizes but a Sudo
 another size, a board of colours, a table, text, or nothing (size 0).
 
 Usage:
-    uv run --extra ml python scripts/synth_corner_data.py --count 7000 --seed 6 --out data/assets/synth_corner_v5
+    uv run --extra ml python scripts/synth_grid_cnn_data.py --count 7000 --seed 6 --out data/assets/synth_corner_v5
 Writes <out>/images/*.jpg and <out>/labels.csv (the sudoku_corners.csv schema, plus the
 grid's `size` and `twin`: 1 with two whole grids on the page).
 """
@@ -381,7 +381,7 @@ class Renderer:
         tight = self.p(0.1)
         ml, mr, mt, mb = ((self.u(0, 0.02) * g for _ in range(4)) if tight
                           else (self.u(0.03, 1.2) * g for _ in range(4)))
-        # "box": a 3x3 keypad beside the grid, the size of a few cells; Corner CNN
+        # "box": a 3x3 keypad beside the grid, the size of a few cells; Grid CNN
         # placed corners on such keypads, which look like the grid's 3x3 boxes.
         keypad = None if tight or not self.p(0.5) else r.choice(["right", "below", "row", "box", "rows"])
         if keypad == "right":

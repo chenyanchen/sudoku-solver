@@ -104,7 +104,7 @@ test('readings deduplicate images in R2 and stats count each image by its latest
   assert.ok([...bucket.keys()][0].startsWith('uploads/') && [...bucket.keys()][0].endsWith('.jpg'));
 
   // 2. Image B: ambiguous with 17 givens -> counts as solved.
-  await worker.fetch(makeReadingRequest(PNG, { detector: 'corner_cnn', status: 'ambiguous', grid: gridWithGivens(17), latency_ms: 80 }), env);
+  await worker.fetch(makeReadingRequest(PNG, { detector: 'grid_cnn', status: 'ambiguous', grid: gridWithGivens(17), latency_ms: 80 }), env);
 
   // 3. Image C: ambiguous with 16 givens -> does NOT count as solved.
   const imgC = new Uint8Array([0xff, 0xd8, 0xff, 9, 9, 9]);

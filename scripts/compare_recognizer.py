@@ -33,7 +33,7 @@ class Recognizer:
     def __init__(self) -> None:
         # The same models as the Python side, which reads them from the environment.
         models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
-            ("digit", "DIGIT_CNN_MODEL_PATH"), ("digit16", "DIGIT_CNN_16X16_MODEL_PATH"), ("corner", "CORNER_CNN_MODEL_PATH"),
+            ("digit", "DIGIT_CNN_MODEL_PATH"), ("digit16", "DIGIT_CNN_16X16_MODEL_PATH"), ("grid", "GRID_CNN_MODEL_PATH"),
         ) if os.getenv(env)]
         self._process = subprocess.Popen(
             ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],

@@ -1,6 +1,6 @@
-"""Corner CNN architectures for sudoku grid detection.
+"""Grid CNN architectures for sudoku grid detection.
 
-All take a letterboxed RGB image and give (`CornerCNN.forward`):
+All take a letterboxed RGB image and give (`GridCNN.forward`):
 
 - ``corners`` (N, 8), in [0, 1] relative to the input: the grid's corners as
   the image shows them, (x_tl, y_tl, x_tr, y_tr, x_br, y_br, x_bl, y_bl).
@@ -199,7 +199,7 @@ def _heatmap_model(backbone, channels, fpn_channels: int, cells: bool = False):
     _, torch, nn, F = _import()
     from backend.cv.digit_cnn_arch import _conv_bn_relu
 
-    class CornerCNN(nn.Module):
+    class GridCNN(nn.Module):
         def __init__(self):
             super().__init__()
             self.backbone = backbone
@@ -260,4 +260,4 @@ def _heatmap_model(backbone, channels, fpn_channels: int, cells: bool = False):
         votes = votes.flatten(2)
         return (votes[:, :-1] * votes[:, -1:].softmax(-1)).sum(-1)
 
-    return CornerCNN()
+    return GridCNN()

@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts import export_corner_cnn_onnx
+from scripts import export_grid_cnn_onnx
 
 
 def test_parse_args_defaults_to_opset_18(monkeypatch):
     monkeypatch.setattr(
         "sys.argv",
         [
-            "export_corner_cnn_onnx.py",
+            "export_grid_cnn_onnx.py",
             "--checkpoint",
             "checkpoint.pt",
             "--output",
@@ -20,7 +20,7 @@ def test_parse_args_defaults_to_opset_18(monkeypatch):
         ],
     )
 
-    args = export_corner_cnn_onnx.parse_args()
+    args = export_grid_cnn_onnx.parse_args()
 
     assert args.opset == 18
 
@@ -44,18 +44,18 @@ def test_export_model_uses_dynamic_shapes(monkeypatch, tmp_path: Path):
         captured["kwargs"] = kwargs
         output.write_bytes(b"fake-onnx")
 
-    monkeypatch.setattr(export_corner_cnn_onnx.torch, "load", lambda *a, **k: payload)
-    monkeypatch.setattr(export_corner_cnn_onnx, "create_corner_model", lambda *a, **k: DummyModel())
-    monkeypatch.setattr(export_corner_cnn_onnx.torch.onnx, "export", fake_export)
+    monkeypatch.setattr(export_grid_cnn_onnx.torch, "load", lambda *a, **k: payload)
+    monkeypatch.setattr(export_grid_cnn_onnx, "create_corner_model", lambda *a, **k: DummyModel())
+    monkeypatch.setattr(export_grid_cnn_onnx.torch.onnx, "export", fake_export)
     monkeypatch.setattr(
-        export_corner_cnn_onnx,
+        export_grid_cnn_onnx,
         "_load_onnx_opset",
         lambda path: 18,
     )
 
     args = argparse.Namespace(checkpoint=checkpoint, output=output, opset=18)
 
-    assert export_corner_cnn_onnx.export_checkpoint(args) == output
+    assert export_grid_cnn_onnx.export_checkpoint(args) == output
 
     kwargs = captured["kwargs"]
     assert kwargs["opset_version"] == 18
@@ -78,15 +78,15 @@ def test_export_checkpoint_rejects_opset_mismatch(monkeypatch, tmp_path: Path):
         def eval(self):
             return self
 
-    monkeypatch.setattr(export_corner_cnn_onnx.torch, "load", lambda *a, **k: payload)
-    monkeypatch.setattr(export_corner_cnn_onnx, "create_corner_model", lambda *a, **k: DummyModel())
+    monkeypatch.setattr(export_grid_cnn_onnx.torch, "load", lambda *a, **k: payload)
+    monkeypatch.setattr(export_grid_cnn_onnx, "create_corner_model", lambda *a, **k: DummyModel())
     monkeypatch.setattr(
-        export_corner_cnn_onnx.torch.onnx,
+        export_grid_cnn_onnx.torch.onnx,
         "export",
         lambda *a, **k: output.write_bytes(b"fake-onnx"),
     )
     monkeypatch.setattr(
-        export_corner_cnn_onnx,
+        export_grid_cnn_onnx,
         "_load_onnx_opset",
         lambda path: 19,
     )
@@ -94,7 +94,7 @@ def test_export_checkpoint_rejects_opset_mismatch(monkeypatch, tmp_path: Path):
     args = argparse.Namespace(checkpoint=checkpoint, output=output, opset=18)
 
     with pytest.raises(RuntimeError, match="Expected ONNX opset 18, got 19"):
-        export_corner_cnn_onnx.export_checkpoint(args)
+        export_grid_cnn_onnx.export_checkpoint(args)
 
 
 def test_exported_outputs_are_the_models(tmp_path: Path):
@@ -102,13 +102,13 @@ def test_exported_outputs_are_the_models(tmp_path: Path):
     import numpy as np
     import torch
 
-    from backend.cv.corner_cnn_arch import create_corner_model
+    from backend.cv.grid_cnn_arch import create_corner_model
 
     arch = "tiny_16-32-64-128_ctx"
     model = create_corner_model(arch).eval()
     checkpoint, output = tmp_path / "checkpoint.pt", tmp_path / "model.onnx"
     torch.save({"state_dict": model.state_dict(), "arch": arch, "input_size": 128}, checkpoint)
-    export_corner_cnn_onnx.export_checkpoint(argparse.Namespace(checkpoint=checkpoint, output=output, opset=18))
+    export_grid_cnn_onnx.export_checkpoint(argparse.Namespace(checkpoint=checkpoint, output=output, opset=18))
 
     session = ort.InferenceSession(str(output), providers=["CPUExecutionProvider"])
     assert [o.name for o in session.get_outputs()] == ["corners", "turns", "size"]

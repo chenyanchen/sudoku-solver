@@ -1,4 +1,4 @@
-"""Train the Corner CNN: a sudoku grid's corners, which way up it is, and its size (0: no grid).
+"""Train the Grid CNN: a sudoku grid's corners, which way up it is, and its size (0: no grid).
 
 Trains on the reviewed corners in data/labels/sudoku_corners.csv and the source
 images under data/raw/images/ (including the gitignored local/). Corner labels
@@ -6,7 +6,7 @@ start at the grid's top left as it is read, so they give its turns too; what
 lies beside the grid in the same images shows what is no grid.
 
 Usage:
-    uv run --extra ml python scripts/train_corner_cnn.py [--version X.Y.Z]
+    uv run --extra ml python scripts/train_grid_cnn.py [--version X.Y.Z]
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ import sys
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.corner_cnn_arch import SIZES
-from backend.cv.corner_cnn import crop_around, image_order
+from backend.cv.grid_cnn_arch import SIZES
+from backend.cv.grid_cnn import crop_around, image_order
 from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
 from scripts._provenance import file_sha256, file_sha256_many, git_state
 from scripts._tracking import use_repo_mlruns
@@ -253,7 +253,7 @@ def split_dataset(samples, labels_path: Path, val_ratio: float, seed: int):
 
 
 def load_synthetic(synth_dir: Path) -> list[Sample]:
-    """scripts/synth_corner_data.py output."""
+    """scripts/synth_grid_cnn_data.py output."""
     with (synth_dir / "labels.csv").open(newline="") as stream:
         views = {row["image"]: (int(row["size"]), row["twin"] == "1") for row in csv.DictReader(stream)}
     return [Sample(synth_dir / "images" / name, corners, *views[name])
@@ -302,7 +302,7 @@ def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tu
 
 
 class CornerDataset:
-    """PyTorch Dataset for the Corner CNN; images are letterboxed once and cached.
+    """PyTorch Dataset for the Grid CNN; images are letterboxed once and cached.
 
     `close(i)` says which samples are cached as close_view(), drawn from `rng`.
     With `beside`, samples are what lies beside their grids instead: no grid.
@@ -434,7 +434,7 @@ def heatmap_loss(heatmaps, targets, sigma: float):
     corners returned are the ones the exported model gives.
     """
     torch, _, _ = _import_torch()
-    from backend.cv.corner_cnn_arch import peak_argmax, soft_argmax
+    from backend.cv.grid_cnn_arch import peak_argmax, soft_argmax
 
     coords, prob = soft_argmax(heatmaps)
     n, k, h, w = prob.shape
@@ -490,15 +490,15 @@ def compute_metrics(pred: np.ndarray, target: np.ndarray, size: int = INPUT_SIZE
 # ---------------------------------------------------------------------------
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train the Corner CNN")
-    parser.add_argument("--arch", default="heatmap", help="heatmap or tiny_<w4>-<w8>-<w16>-<w32> (corner_cnn_arch)")
+    parser = argparse.ArgumentParser(description="Train the Grid CNN")
+    parser.add_argument("--arch", default="heatmap", help="heatmap or tiny_<w4>-<w8>-<w16>-<w32> (grid_cnn_arch)")
     parser.add_argument("--input-size", type=int, default=INPUT_SIZE, help="Letterboxed input side, a multiple of 32")
     parser.add_argument("--pretrained", action=argparse.BooleanOptionalAction, default=True,
                         help="ImageNet weights for the MobileNetV3 archs (tiny_ always trains from scratch)")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS, help="Groups the val split by puzzle")
     parser.add_argument("--synth", type=Path, default=None,
-                        help="Synthetic data from scripts/synth_corner_data.py, added to training only")
+                        help="Synthetic data from scripts/synth_grid_cnn_data.py, added to training only")
     parser.add_argument("--real-repeat", type=int, default=10, help="Real training images per epoch, as copies")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -563,7 +563,7 @@ def main() -> int:
         val_sets["synth"] = CornerDataset(synth_val, augment=False, size=size, close=lambda i: i % 2, rng=rng).impl
     val_loaders = {name: DataLoader(data, batch_size=args.batch_size) for name, data in val_sets.items()}
 
-    from backend.cv.corner_cnn_arch import create_corner_model
+    from backend.cv.grid_cnn_arch import create_corner_model
     model = create_corner_model(args.arch, pretrained=args.pretrained)
     model = model.to(device, memory_format=memory_format(device))
     head = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
@@ -579,7 +579,7 @@ def main() -> int:
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
 
-    use_repo_mlruns("sudoku-corner-cnn")
+    use_repo_mlruns("sudoku-grid-cnn")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "arch": args.arch,
@@ -709,7 +709,7 @@ def main() -> int:
         mlflow.log_metrics({"best_score": best_score, "best_epoch": best_state["epoch"]})
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            pt_path = Path(tmpdir) / f"sudoku_corner_cnn_v{args.version}.pt"
+            pt_path = Path(tmpdir) / f"sudoku_grid_cnn_v{args.version}.pt"
             torch.save(best_state, pt_path)
             mlflow.log_artifact(str(pt_path))
 

@@ -25,7 +25,7 @@ export interface Env {
 }
 
 const VALID_STATUSES = new Set(['unique', 'ambiguous', 'unsolvable']);
-const VALID_DETECTORS = new Set(['opencv', 'corner_cnn']);
+const VALID_DETECTORS = new Set(['grid_cnn', 'corner_cnn', 'opencv']); // the last two from pages loaded before a deploy
 
 function corsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin');

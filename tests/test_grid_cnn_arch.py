@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from backend.cv.corner_cnn_arch import ARCHS, SIZES, create_corner_model, peak_argmax, soft_argmax
+from backend.cv.grid_cnn_arch import ARCHS, SIZES, create_corner_model, peak_argmax, soft_argmax
 
 
 @pytest.mark.parametrize("arch", ARCHS)

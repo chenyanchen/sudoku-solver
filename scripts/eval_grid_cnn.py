@@ -1,11 +1,11 @@
-"""Evaluate a Corner CNN model against reviewed corners.
+"""Evaluate a Grid CNN model against reviewed corners.
 
 Per image: the largest corner error in cells, whether the size and the way up
 are right, and whether the Digit CNN reads every given from these corners.
 
 Usage:
-    uv run python scripts/eval_corner_cnn.py --model <candidate.onnx>
-    uv run python scripts/eval_corner_cnn.py --labels data/labels/sudoku_labels.json \
+    uv run python scripts/eval_grid_cnn.py --model <candidate.onnx>
+    uv run python scripts/eval_grid_cnn.py --labels data/labels/sudoku_labels.json \
         --corners data/labels/sudoku_corners.csv   # training images (optimistic)
 """
 
@@ -24,7 +24,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.cv.cell_extractor import CELL_PX
-from backend.cv.corner_cnn import DEFAULT_CORNER_CNN_MODEL, CornerCnn, image_order
+from backend.cv.grid_cnn import DEFAULT_GRID_CNN_MODEL, GridCnn, image_order
 from backend.cv.detector import warp_grid
 from backend.cv.digit_cnn import DEFAULT_DIGIT_CNN_MODEL, DigitCnn
 from backend.cv.digits import read_digits
@@ -34,14 +34,14 @@ TESTSET = REPO_ROOT / "data" / "testset"
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Evaluate a Corner CNN model against reviewed corners")
-    parser.add_argument("--model", type=Path, default=DEFAULT_CORNER_CNN_MODEL)
+    parser = argparse.ArgumentParser(description="Evaluate a Grid CNN model against reviewed corners")
+    parser.add_argument("--model", type=Path, default=DEFAULT_GRID_CNN_MODEL)
     parser.add_argument("--digit-cnn", type=Path, default=DEFAULT_DIGIT_CNN_MODEL, help="9x9 Digit CNN")
     parser.add_argument("--labels", type=Path, default=TESTSET / "labels.json")
     parser.add_argument("--corners", type=Path, default=TESTSET / "corners.csv")
     args = parser.parse_args()
 
-    detector = CornerCnn(model_path=str(args.model))
+    detector = GridCnn(model_path=str(args.model))
     if not detector.is_ready:
         raise SystemExit(detector.load_error)
     reader = DigitCnn(model_path=args.digit_cnn)

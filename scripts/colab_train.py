@@ -1,4 +1,4 @@
-"""Train a Digit CNN or the Corner CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train a Digit CNN or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -22,10 +22,10 @@ Needs:
 Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
-    uv run python scripts/colab_train.py --model corner-cnn --version 4.3.0
+    uv run python scripts/colab_train.py --model grid-cnn --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {digit-cnn,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {digit-cnn,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
-SYNTH_CORNER = "assets/synth_corner_v5"  # scripts/synth_corner_data.py output, under data/ and in the data lake
+SYNTH_GRID = "assets/synth_corner_v5"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
 @dataclass(frozen=True)
@@ -82,10 +82,10 @@ KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
     "digit-cnn": Kind("sudoku-digit-cnn", "scripts/train_digit_cnn.py --corner-jitter-copies 3",
                       "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 20, 0.05),
-    "corner-cnn": Kind("sudoku-corner-cnn",
-                       f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
-                       "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
-                       ("train", SYNTH_CORNER)),
+    "grid-cnn": Kind("sudoku-grid-cnn",
+                       f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
+                       "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
+                       ("train", SYNTH_GRID)),
 }
 
 
@@ -392,15 +392,15 @@ def main() -> int:
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
     parser.add_argument("--high-mem", action=argparse.BooleanOptionalAction, default=True,
-                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Corner CNN seeds"
+                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Grid CNN seeds"
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (corner-cnn)")
-    parser.add_argument("--patience", type=int, help="Default: 20 (digit-cnn), 80 (corner-cnn)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (grid-cnn)")
+    parser.add_argument("--patience", type=int, help="Default: 20 (digit-cnn), 80 (grid-cnn)")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (corner-cnn)")
-    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, corner_cnn_arch.py)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (grid-cnn)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, grid_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()

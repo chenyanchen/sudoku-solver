@@ -1,4 +1,4 @@
-"""Export a Corner CNN checkpoint to ONNX: outputs `corners`, `turns` and `size` (corner_cnn_arch)."""
+"""Export a Grid CNN checkpoint to ONNX: outputs `corners`, `turns` and `size` (grid_cnn_arch)."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.corner_cnn_arch import create_corner_model
+from backend.cv.grid_cnn_arch import create_corner_model
 from scripts._onnx import strip_stack_traces
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Export corner CNN to ONNX")
+    parser = argparse.ArgumentParser(description="Export grid CNN to ONNX")
     parser.add_argument("--checkpoint", type=Path, required=True, help="PyTorch .pt path")
     parser.add_argument("--output", type=Path, required=True, help="Output ONNX path")
     parser.add_argument("--opset", type=int, default=18)

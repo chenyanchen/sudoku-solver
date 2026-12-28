@@ -1,5 +1,5 @@
 {
-  "model_type": "corner_cnn",
+  "model_type": "grid_cnn",
   "model_version": "20261224.1",
   "source_run_id": "92a27b9bd01e4dc1ad19f16a61128594",
   "source_experiment_id": "316961318942125732",

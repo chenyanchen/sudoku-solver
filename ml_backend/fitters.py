@@ -36,7 +36,7 @@ def fit_corners(
     if missing:
         return {"status": "skipped", "reason": f"missing corners: {missing}"}
 
-    # The reviewed corners that Corner CNN and Digit CNN training read.
+    # The reviewed corners that Grid CNN and Digit CNN training read.
     csv_path = repo_root / "data" / "labels" / "sudoku_corners.csv"
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [

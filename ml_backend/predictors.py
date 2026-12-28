@@ -87,10 +87,10 @@ def predict_corners(
 def predict_digits(
     image: np.ndarray,
     parsed_label_config: dict[str, Any],
-    corner_cnn,
+    grid_cnn,
     digit_cnn,
 ) -> tuple[list[dict[str, Any]], float]:
-    det = corner_cnn.detect(image) if corner_cnn.is_ready else None
+    det = grid_cnn.detect(image) if grid_cnn.is_ready else None
     if det is not None:
         from backend.cv.detector import warp_grid
 
