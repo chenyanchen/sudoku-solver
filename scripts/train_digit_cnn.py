@@ -218,7 +218,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
         "--arch", default="grid_gray_16-p-32-32-p-64-64-p-128-128",
-        help="grid_gray_<widths> or grid_bgr_<widths> (see model_arch)",
+        help="grid_gray_<widths> or grid_bgr_<widths> (see digit_cnn_arch)",
     )
     parser.add_argument("--patience", type=int, default=60)
     parser.add_argument("--version", type=str, default="1.0.0")

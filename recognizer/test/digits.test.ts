@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Mat } from '../src/cv.ts';
 import { rint } from '../src/numeric.ts';
-import { cellPixels, recognize } from '../src/digits.ts';
+import { cellPixels, readDigits } from '../src/digits.ts';
 
 test('rint rounds half to even', () => {
   assert.deepEqual([0.5, 1.5, 2.5, -0.5, -1.5, 1.2, -1.7].map((x) => rint(x) + 0), [0, 2, 2, 0, -2, 1, -2]);
