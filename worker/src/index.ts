@@ -1,7 +1,7 @@
 // Cloudflare Worker API for Sudoku Solver (browser-recognition architecture).
 // Stores readings/corrections/rescores in D1 and deduplicated upload images in R2.
 
-import { isValidGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
+import { conflicts, isGrid, isValidGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
 import {
   addCorrection,
   addReading,
@@ -58,14 +58,17 @@ function json(data: unknown, status: number, cors: Record<string, string>): Resp
 
 function handleSolve(body: unknown, cors: Record<string, string>): Response {
   const grid = (body as { grid?: { cells?: unknown } } | null)?.grid?.cells;
-  if (!isValidGrid(grid)) {
+  if (!isGrid(grid)) return json({ detail: 'Not a 9x9 or 16x16 grid.' }, 422, cors);
+  const repeated = conflicts(grid);
+  if (repeated.length) {
     return json(
       {
         success: false,
-        original: Array.isArray(grid) ? grid : [],
+        original: grid,
         solved: null,
-        message: 'Invalid Sudoku grid format',
-        status: 'invalid',
+        message: 'Givens repeat in a row, column or box',
+        status: 'unsolvable',
+        conflicts: repeated,
       },
       200,
       cors,
@@ -75,7 +78,7 @@ function handleSolve(body: unknown, cors: Record<string, string>): Response {
   const solved = unique ?? solve(grid);
   if (!solved) {
     return json(
-      { success: false, original: grid, solved: null, message: 'Puzzle has no solution', status: 'no_solution' },
+      { success: false, original: grid, solved: null, message: 'Puzzle has no solution', status: 'unsolvable', conflicts: [] },
       200,
       cors,
     );
@@ -96,7 +99,7 @@ function handleSolve(body: unknown, cors: Record<string, string>): Response {
     );
   }
   return json(
-    { success: true, original: grid, solved, message: 'Puzzle solved successfully', status: 'solved' },
+    { success: true, original: grid, solved, message: 'Puzzle solved successfully', status: 'unique' },
     200,
     cors,
   );

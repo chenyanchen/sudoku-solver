@@ -26,7 +26,7 @@ from ..models.schemas import (
 )
 from ..cv.digit_cnn import DigitCnn
 from ..cv.digits import DigitReading, read_digits
-from ..solver.backtracking import SudokuSolver, conflicts, is_grid, is_valid_grid, solve_givens
+from ..solver.backtracking import AMBIGUOUS, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
 
 router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
@@ -173,10 +173,13 @@ def solve_sudoku(request: SolveRequest):
     16x16 puzzle (10-16 for the letters A-G).
     """
     grid = request.grid.cells
-    if not is_valid_grid(grid):
+    if not is_grid(grid):
+        raise HTTPException(422, "Not a 9x9 or 16x16 grid.")
+    repeated = conflicts(grid)
+    if repeated:
         return SolveResponse(
-            success=False, original=grid, solved=None, message="Invalid Sudoku grid",
-            status="invalid", conflicts=[[r, c] for r, c in conflicts(grid)] if is_grid(grid) else None,
+            success=False, original=grid, solved=None, message="Givens repeat in a row, column or box",
+            status=UNSOLVABLE, conflicts=[[r, c] for r, c in repeated],
         )
 
     # A puzzle with several solutions is still solved by each of them, but the
@@ -190,7 +193,7 @@ def solve_sudoku(request: SolveRequest):
     if solved is None:
         return SolveResponse(
             success=False, original=grid, solved=None, message="Puzzle has no solution",
-            status="no_solution",
+            status=UNSOLVABLE, conflicts=[],
         )
     # solve_unique counts an exhausted node budget as a second solution; an
     # empty list proves there is none.
@@ -198,13 +201,13 @@ def solve_sudoku(request: SolveRequest):
     if undetermined != []:
         return SolveResponse(
             success=True, original=grid, solved=solved,
-            message="Puzzle has several solutions", status="ambiguous",
+            message="Puzzle has several solutions", status=AMBIGUOUS,
             undetermined=None if undetermined is None else [[r, c] for r, c in undetermined],
         )
 
     return SolveResponse(
         success=True, original=grid, solved=solved, message="Puzzle solved successfully",
-        status="solved",
+        status=UNIQUE,
     )
 
 
