@@ -245,6 +245,8 @@ def main() -> int:
     torch, _, DataLoader, _ = _import_torch()
 
     args = parse_args()
+    # Before OpenCV starts threads: a forked worker that turns them off itself waits forever for ones it does not have.
+    cv2.setNumThreads(1)
     git_tags, git_diff = git_state(args.allow_dirty)
     random.seed(args.seed)
     np.random.seed(args.seed)
