@@ -61,6 +61,7 @@ MIN_BESIDE = 0.12  # smallest part of an image that shows what lies beside its g
 MORE_GRIDS = {"paper-booklet-easy-1-angle.webp", "upload-317be342.jpg", "upload-5da866f1.jpg"}  # beside their grid lies another
 SYNTH_VAL_EVERY = 30  # synthetic images held out for val: the real ones have hardly any 16x16
 VIEW_WEIGHT = 0.5  # of the turns and size losses, next to the corners
+PLACES_WEIGHT = 2.0  # of where positions are, next to whether they are inside
 
 
 @dataclass(frozen=True)
@@ -372,7 +373,7 @@ def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = F
     torch, _, _ = _import_torch()
 
     with torch.autocast(images.device.type, dtype=torch.float16, enabled=amp):
-        outputs = model.logits(images)
+        *outputs, places = model.logits(images)
     heatmaps, turn_logits, size_logits = (output.float() for output in outputs)
     per_image, predicted = heatmap_loss(heatmaps, corners, sigma)
     has_grid = (sizes != 0).to(per_image.dtype)
@@ -381,7 +382,49 @@ def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = F
     turn_loss = (entropy(turn_logits, turns.clamp_min(0), reduction="none") * told).sum() / told.sum().clamp_min(1)
     loss = (per_image * has_grid).sum() / has_grid.sum().clamp_min(1)
     loss = loss + VIEW_WEIGHT * (turn_loss + entropy(size_logits, sizes))
+    if places is not None:
+        loss = loss + places_loss(places, corners, turns, sizes)
     return loss, predicted, turn_logits.argmax(1), size_logits.argmax(1)
+
+
+def places_loss(places, corners, turns, sizes):
+    """How wrong the positions are about being in the grid, and those in it about where.
+
+    places: (N, 3, H, W), logit of being inside, place along the reader's rows and columns.
+    Where the image does not tell its turns (mirrored) only the first counts.
+    """
+    torch, _, _ = _import_torch()
+    n, _, h, w = places.shape
+    ys, xs = torch.meshgrid((torch.arange(h, device=places.device) + 0.5) / h,
+                            (torch.arange(w, device=places.device) + 0.5) / w, indexing="ij")
+    order = (torch.arange(4, device=turns.device)[None] + turns.clamp_min(0)[:, None]) % 4
+    quads = corners.view(n, 4, 2).gather(1, order[..., None].expand(-1, -1, 2))
+    u, v = places_in(quads, xs, ys)
+    inside = ((u > 0) & (u < 1) & (v > 0) & (v < 1) & (sizes != 0)[:, None, None]).to(places.dtype)
+    told = inside * (turns >= 0)[:, None, None]
+    off = (places[:, 1] - u).abs() + (places[:, 2] - v).abs()
+    seen = torch.nn.functional.binary_cross_entropy_with_logits(places[:, 0], inside)
+    return seen + PLACES_WEIGHT * (off * told).sum() / told.sum().clamp_min(1)
+
+
+def places_in(quads, xs, ys):
+    """Where image points are in the unit square whose corners `quads` (N, 4, 2; TL, TR, BR, BL) show."""
+    torch, _, _ = _import_torch()
+    x, y = quads.unbind(-1)
+    sx, sy = x[:, 0] - x[:, 1] + x[:, 2] - x[:, 3], y[:, 0] - y[:, 1] + y[:, 2] - y[:, 3]
+    x1, x2, y1, y2 = x[:, 1] - x[:, 2], x[:, 3] - x[:, 2], y[:, 1] - y[:, 2], y[:, 3] - y[:, 2]
+    det = x1 * y2 - x2 * y1
+    det = torch.where(det.abs() < 1e-6, torch.full_like(det, 1e-6), det)
+    g, k = (sx * y2 - x2 * sy) / det, (x1 * sy - sx * y1) / det
+    one = torch.ones_like(g)
+    # The square to the quad, by columns; its inverse up to scale is their cross products.
+    a = torch.stack([x[:, 1] - x[:, 0] + g * x[:, 1], y[:, 1] - y[:, 0] + g * y[:, 1], g], 1)
+    b = torch.stack([x[:, 3] - x[:, 0] + k * x[:, 3], y[:, 3] - y[:, 0] + k * y[:, 3], k], 1)
+    c = torch.stack([x[:, 0], y[:, 0], one], 1)
+    rows = [torch.linalg.cross(b, c), torch.linalg.cross(c, a), torch.linalg.cross(a, b)]
+    u, v, scale = (r[:, 0, None, None] * xs + r[:, 1, None, None] * ys + r[:, 2, None, None] for r in rows)
+    scale = torch.where(scale.abs() < 1e-6, torch.full_like(scale, 1e-6), scale)
+    return u / scale, v / scale
 
 
 def heatmap_loss(heatmaps, targets, sigma: float):

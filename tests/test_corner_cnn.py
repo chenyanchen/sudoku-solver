@@ -131,6 +131,29 @@ def test_turned_grids_are_read_from_their_top_left(turns):
     assert (reading_order(shown, seen_turns) == points).all()
 
 
+@pytest.mark.parametrize("turns", range(4))
+def test_the_turns_follow_from_where_the_positions_are(turns):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("mlflow")
+    from backend.cv.corner_cnn_arch import turns_from_places
+    from scripts.train_corner_cnn import places_in
+
+    shown = torch.tensor([[[0.2, 0.15], [0.75, 0.2], [0.8, 0.85], [0.15, 0.8]]])  # as the image shows them
+    reader = shown.roll(-turns, 1)
+    ys, xs = torch.meshgrid((torch.arange(48) + 0.5) / 48, (torch.arange(48) + 0.5) / 48, indexing="ij")
+    u, v = places_in(reader, xs, ys)
+    inside = ((u > 0) & (u < 1) & (v > 0) & (v < 1)).float()
+    assert 0.3 < inside.mean() < 0.5
+
+    # Each corner of the grid is a corner of the square, in reading order.
+    x, y = reader[0].T
+    at = torch.stack(places_in(reader, x[None], y[None]))[:, 0, 0]
+    torch.testing.assert_close(at, torch.tensor([[0.0, 1, 1, 0], [0, 0, 1, 1]]), atol=1e-4, rtol=0)
+
+    logits = turns_from_places(inside, torch.stack([u, v], 1), shown)
+    assert logits.softmax(1)[0, turns] > 0.99
+
+
 def test_beside_the_grid_there_is_no_grid():
     pytest.importorskip("mlflow")
     from scripts.train_corner_cnn import beside_grid

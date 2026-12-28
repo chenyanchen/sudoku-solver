@@ -231,7 +231,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
         f"  PYTHONUNBUFFERED=1 python {kind.train}"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --val-ratio {args.val_ratio} --seed $SEED"
+        f" --val-ratio {args.val_ratio} --seed $SEED{f' --arch {shlex.quote(args.arch)}' if args.arch else ''}"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -400,6 +400,7 @@ def main() -> int:
     parser.add_argument("--patience", type=int, help="Default: 20 (digit-cnn), 80 (corner-cnn)")
     parser.add_argument("--val-ratio", type=float,
                         help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (corner-cnn)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()
