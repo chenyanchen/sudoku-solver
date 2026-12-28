@@ -280,8 +280,8 @@ input.sudoku-cell.edited {
 }
 
 input.sudoku-cell.conflict {
-    background-color: color-mix(in srgb, var(--error-color) 18%, transparent);
-    color: var(--error-color);
+    background-color: color-mix(in srgb, var(--error-color) 18%, var(--card-bg));
+    color: color-mix(in srgb, var(--error-color) 75%, black);
 }
 
 .stats {
