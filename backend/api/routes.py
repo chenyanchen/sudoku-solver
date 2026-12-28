@@ -120,20 +120,10 @@ def read_image(image: np.ndarray) -> GridReading | None:
 
 
 def _get_cnn_reader() -> CnnDigitReader:
-    """Load the CNN reader once; CNN_* env vars override its thresholds."""
+    """Load the 9x9 OCR model once."""
     global _CNN_READER
     if _CNN_READER is None:
-        overrides: dict[str, float | int] = {
-            arg: float(os.environ[env])
-            for arg, env in (
-                ("blank_threshold", "CNN_BLANK_THRESHOLD"),
-                ("digit_threshold", "CNN_DIGIT_THRESHOLD"),
-            )
-            if env in os.environ
-        }
-        if "CNN_TOPK_CANDIDATES" in os.environ:
-            overrides["top_k_candidates"] = int(os.environ["CNN_TOPK_CANDIDATES"])
-        _CNN_READER = CnnDigitReader(os.environ["CNN_MODEL_PATH"], **overrides)
+        _CNN_READER = CnnDigitReader(os.environ["CNN_MODEL_PATH"])
     return _CNN_READER
 
 

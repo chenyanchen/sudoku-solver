@@ -185,7 +185,6 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
             release_git=release_git,
             extra={
                 "training_version": training_version,
-                "preprocessing": "local_adaptive_v2",
                 "val_images": val_images,
                 "release_gate": gate,
             },

@@ -6,9 +6,11 @@ import cv2
 import numpy as np
 import pytest
 
+from backend.cv.cell_extractor import extract_cells
 from backend.solver.backtracking import SudokuSolver, is_valid_grid
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels
-from scripts.train_cnn_ocr import REPO_ROOT, CellSample, build_samples, grouped_split
+from scripts.ocr_augment import IGNORED, PAD, GridSample, augmented, cells_of
+from scripts.train_cnn_ocr import REPO_ROOT, build_samples, grouped_split
 
 LABELS = json.loads((REPO_ROOT / "data" / "labels" / "sudoku_labels.json").read_text())
 
@@ -25,23 +27,61 @@ def test_training_uses_labeled_corners_and_keeps_puzzles_together(tmp_path):
         "image,x_tl,y_tl,x_tr,y_tr,x_br,y_br,x_bl,y_bl\n"
         "board.jpg,0,0,0.99,0,0.99,0.99,0,0.99\n"
     )
-    samples = build_samples(labels, 48, corners_path=corners)
-    assert len(samples) == 81
-    assert all(s.label == 0 and np.all(s.image == 255) for s in samples)
-    samples += [CellSample(np.zeros((48, 48), dtype=np.uint8), 1, "other")] * 81
+    samples = build_samples(labels, corners)
+    assert len(samples) == 1 and samples[0].warp.shape == (500, 500, 3)
+    assert np.all(cells_of(samples[0]) == 255) and np.all(samples[0].labels == 0)
+    samples += [GridSample(samples[0].warp, np.ones((9, 9), int), "other")] * 2
     train, val = grouped_split(samples, 0.2, 42)
-    assert len(train) == len(val) == 81
     assert {s.source for s in train}.isdisjoint(s.source for s in val)
+    assert {len(train), len(val)} == {1, 2}  # both images of "other" on one side
     assert [s.source for s in val] == [s.source for s in grouped_split(samples, 0.2, 42)[1]]
-
-    jittered = build_samples(labels, 48, corners_path=corners, jitter_copies=2)
-    assert len(jittered) == 3 * 81
-    assert [s.jittered for s in jittered] == [False] * 81 + [True] * 162
-    assert all(s.source == samples[0].source for s in jittered)  # copies share their puzzle's split
 
     corners.write_text("image,x_tl,y_tl,x_tr,y_tr,x_br,y_br,x_bl,y_bl\n")
     with pytest.raises(ValueError, match="Missing ground-truth corners"):
-        build_samples(labels, 48, corners_path=corners)
+        build_samples(labels, corners)
+
+
+def _printed(size: int) -> GridSample:
+    """A page with the symbol 7 in every third cell."""
+    side = 50 * size + 2 * PAD
+    page = np.full((side, side, 3), 255, np.uint8)
+    labels = np.zeros((size, size), int)
+    for i in range(0, size * size, 3):
+        row, col = divmod(i, size)
+        labels[row, col] = 7
+        cv2.putText(page, "7", (PAD + 50 * col + 14, PAD + 50 * row + 38), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 0, 0), 3)
+    return GridSample(page, labels, "")
+
+
+@pytest.mark.parametrize("size", [9, 16])
+def test_augmented_grids_keep_their_labels_unless_covered(size):
+    sample, rng = _printed(size), np.random.default_rng(1)
+    np.testing.assert_array_equal(cells_of(sample), extract_cells(sample.warp[PAD:-PAD, PAD:-PAD], size))
+    before, covered = sample.warp.copy(), 0
+    for _ in range(60):
+        cells, labels = augmented(sample, sample.warp, rng)
+        assert cells.shape == (size * size, 48, 48, 3) and cells.dtype == np.uint8
+        changed = labels != sample.labels.ravel()
+        # Only a given can be covered: then it is blank, or too doubtful to learn from.
+        assert np.all(sample.labels.ravel()[changed] == 7) and set(labels[changed]) <= {0, IGNORED}
+        covered += changed.any()
+    assert 0 < covered < 20
+    np.testing.assert_array_equal(sample.warp, before)  # the page itself is left alone
+
+
+@pytest.mark.parametrize("arch", ["grid_gray_4-p-8", "grid_bgr_4-p-8"])
+def test_a_cell_is_read_beside_the_rest_of_its_grid(arch):
+    torch = pytest.importorskip("torch")
+    from backend.ocr.model_arch import create_model
+
+    model = create_model(arch, 10).eval()
+    first, second = torch.randint(0, 256, (2, 81, 48, 48, 3), dtype=torch.uint8)
+    with torch.no_grad():
+        together = model.read_grids(torch.cat([first, second]), 2)
+        torch.testing.assert_close(together[:81], model(first))  # grids do not see each other
+        torch.testing.assert_close(together[81:], model(second))
+        elsewhere = torch.cat([first[:1], second[1:]])
+        assert not torch.allclose(model(elsewhere)[0], model(first)[0])  # the same cell in another grid
 
 
 def test_labels_are_solvable_puzzles_with_reviewed_corners():

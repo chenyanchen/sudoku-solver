@@ -134,6 +134,9 @@ def create_model(arch: str, num_classes: int):
     if arch.startswith(("tiny_cnn_", "tiny_dsc_")):
         return _tiny_cnn(arch, num_classes)
 
+    if arch.startswith(("grid_gray_", "grid_bgr_")):
+        return _grid_reader(arch, num_classes)
+
     raise ValueError(f"Unknown architecture: {arch}")
 
 
@@ -166,6 +169,55 @@ def _tiny_cnn(arch: str, num_classes: int):
         nn.Dropout(0.25),
         nn.Linear(in_ch, num_classes),
     )
+
+
+def _grid_reader(arch: str, num_classes: int):
+    """`grid_gray_16-p-32-32-p-64`: reads all cells of a grid at once, from raw pixels.
+
+    The convolutions of `tiny_dsc_` see one cell each. The classifier sees that
+    cell's features beside their mean and maximum over the grid: a small 3 is a
+    given in a grid of small digits, and a pencil mark in a grid of large ones.
+
+    Input: the (N, 48, 48, 3) uint8 BGR cells of one grid. What is done to the
+    pixels (gray or not, scaling) is part of the model, so that training, Python
+    and the browser cannot differ in it.
+    """
+    import torch
+    import torch.nn as nn
+
+    _, colour, widths = arch.split("_", 2)
+
+    class GridReader(nn.Module):
+        def __init__(self):
+            super().__init__()
+            layers, in_ch = [], 1 if colour == "gray" else 3
+            for i, token in enumerate(widths.split("-")):
+                if token == "p":
+                    layers.append(nn.MaxPool2d(2))
+                    continue
+                layers += _conv_bn_relu(in_ch, int(token), separable=i > 0)
+                in_ch = int(token)
+            self.features = nn.Sequential(*layers, nn.AdaptiveAvgPool2d(1), nn.Flatten())
+            self.classifier = nn.Sequential(
+                nn.Linear(3 * in_ch, 64), nn.ReLU(inplace=True), nn.Dropout(0.25), nn.Linear(64, num_classes),
+            )
+            self.register_buffer("luma", torch.tensor([0.114, 0.587, 0.299]).view(1, 3, 1, 1), persistent=False)
+
+        def forward(self, cells):
+            return self.read_grids(cells, 1)
+
+        def read_grids(self, cells, grids: int):
+            """Logits of the cells of several grids of one size, one grid after the other."""
+            x = cells.permute(0, 3, 1, 2).contiguous().float()
+            if colour == "gray":
+                x = (x * self.luma).sum(1, keepdim=True)
+            features = self.features(x / 127.5 - 1)
+            by_grid = features.view(grids, -1, features.shape[1])
+            seen = torch.cat([by_grid.mean(1, keepdim=True), by_grid.amax(1, keepdim=True)], 2)
+            seen = seen.expand(-1, by_grid.shape[1], -1)
+            return self.classifier(torch.cat([by_grid, seen], 2).flatten(0, 1))
+
+    return GridReader()
 
 
 def _conv_bn_relu(in_ch: int, out_ch: int, separable: bool, stride: int = 1) -> list:

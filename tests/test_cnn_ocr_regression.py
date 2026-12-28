@@ -8,7 +8,7 @@ import cv2
 import pytest
 
 from backend.api.routes import read_image
-from backend.ocr.pipeline import read_grid
+from backend.ocr.pipeline import recognize
 from backend.cv.grid_detector import has_regular_grid_lines
 from backend.ocr.cnn_digit_reader import CnnDigitReader
 
@@ -52,7 +52,7 @@ def _recognize_sample_grid(reader: CnnDigitReader, image_name: str) -> list[list
     if reading is None:
         raise ValueError(f"Failed to detect Sudoku grid from: {image_path}")
 
-    return read_grid(reader, reading.warped)[0]
+    return recognize(reader, reading.warped).grid
 
 
 @pytest.fixture(scope="module")

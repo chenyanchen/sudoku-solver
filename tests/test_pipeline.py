@@ -1,52 +1,49 @@
 """Tests for reading a warped grid. The solver has no part in it."""
 
-from backend.ocr.pipeline import _fill_inked_blanks
+import numpy as np
+import pytest
+
+from backend.cv.cell_extractor import extract_cells
+from backend.ocr.cnn_digit_reader import CnnDigitReader
+from backend.ocr.pipeline import recognize
 
 
-def _grid_with_digits(scale):
-    import cv2
-    import numpy as np
+class Session:
+    """Answers with the logits given, after a look at the cells."""
 
-    img = np.full((450, 450, 3), 255, np.uint8)
-    for r in range(9):
-        for c in range(9):
-            if (r + c) % 3 == 0:
-                org = (c * 50 + 25 - int(10 * scale), r * 50 + 25 + int(12 * scale))
-                cv2.putText(img, "8", org, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 2)
-    return img
+    def __init__(self, logits):
+        self.logits, self.cells = logits, None
+
+    def run(self, names, inputs):
+        (self.cells,) = inputs.values()
+        return [self.logits]
 
 
-def test_ocr_cells_zooms_only_when_digits_are_small():
-    from backend.ocr.pipeline import ocr_cells
-
-    normal, zoomed = ocr_cells(_grid_with_digits(1.0))
-    assert not zoomed and normal[0].shape[:2] == (48, 48)
-
-    small, zoomed = ocr_cells(_grid_with_digits(0.6))
-    assert zoomed and small[0].shape[0] < 48
+def _reader(logits) -> CnnDigitReader:
+    reader = CnnDigitReader.__new__(CnnDigitReader)
+    reader._session, reader._input_name = Session(logits), "cells"
+    reader._class_values, reader._model_version = list(range(logits.shape[1])), "test"
+    return reader
 
 
-def test_pencil_marks_do_not_count_as_small_digits():
-    import cv2
+@pytest.mark.parametrize("size", [9, 16])
+def test_the_model_gets_the_pixels_of_every_cell_as_they_are(size):
+    warped = np.random.default_rng(size).integers(0, 256, (50 * size, 50 * size, 3), np.uint8)
+    logits = np.zeros((size * size, size + 1), np.float32)
+    logits[:, 0] = 5
+    logits[size + 4, 7] = 6  # row 2, column 5: a 7, hardly likelier than a blank
+    reader = _reader(logits)
 
-    from backend.ocr.pipeline import ocr_cells
+    result = recognize(reader, warped, size)
 
-    img = _grid_with_digits(1.0)
-    for r in range(9):
-        for c in range(9):
-            if (r + c) % 3 != 0:
-                cv2.putText(img, "5", (c * 50 + 20, r * 50 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1)
-    cells, zoomed = ocr_cells(img)
-    assert not zoomed and cells[0].shape[:2] == (48, 48)
+    cells = reader._session.cells
+    assert cells.shape == (size * size, 48, 48, 3) and cells.dtype == np.uint8
+    np.testing.assert_array_equal(cells[size + 4], warped[51:99, 201:249])
+    assert result.grid[1][4] == 7 and result.givens == 1
+    prediction = result.metadata["cell_predictions"][size + 4]
+    assert (prediction["row"], prediction["col"], prediction["value"]) == (1, 4, 7)
+    assert result.metadata["average_confidence"] == pytest.approx(prediction["confidence"]) and 0.7 < prediction["confidence"] < 0.75
 
 
-def test_a_cell_that_is_surely_not_blank_gets_its_top_candidate():
-    """Digits in a font the CNN is unsure of are read as blank, but surely are not."""
-    def cell(col, confidence):
-        return {"index": col, "row": 0, "col": col, "value": 0, "confidence": confidence,
-                "candidates": [[7, 0.4], [1, 0.3]]}
-
-    grid, metadata = _fill_inked_blanks([[0, 0]], {"cell_predictions": [cell(0, 0.01), cell(1, 0.44)]})
-
-    assert grid == [[7, 0]]
-    assert [(p["value"], p["confidence"]) for p in metadata["cell_predictions"]] == [(7, 0.4), (0, 0.44)]
+def test_cells_of_a_grid_of_another_size_in_pixels():
+    assert extract_cells(np.zeros((300, 300, 3), np.uint8)).shape == (81, 48, 48, 3)

@@ -79,7 +79,7 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
     def execute(command, **kwargs):
         if "--checkpoint" in command:
             artifact.write_bytes(b"new")
-            artifact.with_suffix(".meta.json").write_text(json.dumps({"class_values": list(range(10)), "input_size": 48}))
+            artifact.with_suffix(".meta.json").write_text(json.dumps({"class_values": list(range(10))}))
         elif command[1].endswith("compare_recognizer.py"):  # the browser's reading, after the gate
             assert kwargs["env"]["CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
             compared.append(command)

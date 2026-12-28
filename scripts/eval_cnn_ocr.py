@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels, resolve_image_path
 
 from backend.api.routes import read_image
-from backend.ocr.pipeline import read_grid
+from backend.ocr.pipeline import recognize
 from backend.ocr.cnn_digit_reader import CnnDigitReader, DEFAULT_CNN_MODEL
 from backend.cv.cell_extractor import CELL_PX
 from backend.cv.detector import warp_grid
@@ -162,7 +162,7 @@ def main() -> int:
         try:
             corners = corners_by_name[image_path.name] if args.detector == "gt" else None
             warped = load_warped_grid(image_path, corners, len(truth))
-            cnn_grid, _ = read_grid(cnn_reader, warped, warped.shape[0] // CELL_PX)
+            cnn_grid = recognize(cnn_reader, warped, warped.shape[0] // CELL_PX).grid
             cnn_m = evaluate_single_grid(cnn_grid, truth)
             cnn_m["predicted"] = cnn_grid
         except (ValueError, FileNotFoundError, KeyError) as exc:

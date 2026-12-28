@@ -80,8 +80,8 @@ class Kind:
 
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
-    "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py --corner-jitter-copies 3",
-                "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 20, 0.05),
+    "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py",
+                "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 60, 0.05),
     "corner": Kind("sudoku-corner-cnn",
                    f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
                    "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
@@ -230,7 +230,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
         f"  PYTHONUNBUFFERED=1 python {kind.train}"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --val-ratio {args.val_ratio} --seed $SEED"
+        f" --val-ratio {args.val_ratio} --seed $SEED{f' --arch {shlex.quote(args.arch)}' if args.arch else ''}"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -393,9 +393,10 @@ def main() -> int:
     parser.add_argument("--parallel", type=int, default=2,
                         help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
     parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 80 (corner)")
-    parser.add_argument("--patience", type=int, help="Default: 20 (ocr), 80 (corner)")
+    parser.add_argument("--patience", type=int, help="Default: 60 (ocr), 80 (corner)")
     parser.add_argument("--val-ratio", type=float,
                         help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (corner)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see model_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()

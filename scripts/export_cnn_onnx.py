@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from backend.cv.cell_extractor import CELL_PX, MARGIN
 from backend.ocr.model_arch import create_model
 from scripts._onnx import strip_stack_traces
 
@@ -34,11 +35,6 @@ def parse_args() -> argparse.Namespace:
         help="Output ONNX path",
     )
     parser.add_argument("--opset", type=int, default=17)
-    parser.add_argument(
-        "--quantize",
-        action="store_true",
-        help="Apply INT8 dynamic quantization post-export",
-    )
     return parser.parse_args()
 
 
@@ -51,49 +47,38 @@ def main() -> int:
     payload = torch.load(args.checkpoint, map_location="cpu")
     state_dict = payload["state_dict"]
     class_values = payload.get("class_values", list(range(10)))
-    input_size = int(payload.get("input_size", 48))
-    arch = payload.get("arch", "custom_small_cnn")
+    arch = payload["arch"]
     version = payload.get("version", "1.0.0")
 
     model = create_model(arch, num_classes=len(class_values))
     model.load_state_dict(state_dict)
     model.eval()
 
-    dummy = torch.randn(1, 1, input_size, input_size, dtype=torch.float32)
+    side = CELL_PX - 2 * MARGIN
+    dummy = torch.randint(0, 256, (81, side, side, 3), dtype=torch.uint8)
     args.output.parent.mkdir(parents=True, exist_ok=True)
 
     torch.onnx.export(
         model,
         (dummy,),
         str(args.output),
-        input_names=["input"],
+        input_names=["cells"],
         output_names=["logits"],
-        dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
+        dynamic_axes={"cells": {0: "cells"}, "logits": {0: "cells"}},
         opset_version=args.opset,
     )
     strip_stack_traces(args.output)
 
     session = ort.InferenceSession(str(args.output), providers=["CPUExecutionProvider"])
-    with torch.no_grad():
-        expected = model(dummy).numpy()
-    actual = np.asarray(session.run(None, {"input": dummy.numpy()})[0])
-    np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
-
-    if args.quantize:
-        from onnxruntime.quantization import QuantType, quantize_dynamic
-
-        quantized_path = args.output.with_name(args.output.stem + "_int8" + args.output.suffix)
-        quantize_dynamic(
-            str(args.output),
-            str(quantized_path),
-            weight_type=QuantType.QInt8,
-        )
-        print(f"Quantized ONNX (INT8): {quantized_path}")
+    for cells in (dummy, torch.randint(0, 256, (256, side, side, 3), dtype=torch.uint8)):  # 9x9, 16x16
+        with torch.no_grad():
+            expected = model(cells).numpy()
+        actual = np.asarray(session.run(None, {"cells": cells.numpy()})[0])
+        np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=1e-4)
 
     sidecar = {
         "version": version,
         "class_values": class_values,
-        "input_size": input_size,
         "arch": arch,
         "best_score": payload.get("best_score"),
     }

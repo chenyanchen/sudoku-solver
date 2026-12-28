@@ -1,4 +1,8 @@
-"""Train Sudoku cell CNN classifier (blank + digits 1..9)."""
+"""Train the OCR model: every cell of a warped grid, blank or a symbol, from raw pixels.
+
+A sample is a whole grid (scripts/ocr_augment.py), because the model compares a
+cell with the rest of its grid (backend/ocr/model_arch.py).
+"""
 
 from __future__ import annotations
 
@@ -9,7 +13,6 @@ import random
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
@@ -23,12 +26,14 @@ from scripts._paths import DEFAULT_CORNERS, load_corner_labels, repo_relative, r
 from scripts._provenance import file_sha256, git_state
 from scripts._tracking import use_repo_mlruns
 
-from backend.ocr.pipeline import ocr_cells, prepare_grid_for_ocr
-from backend.cv.cell_extractor import CELL_PX, clean_cell
-from backend.cv.detector import warp_grid
+from scripts.ocr_augment import IGNORED, GridSample, augmented, cells_of, padded_warp
+
 from backend.ocr.model_arch import create_model
 
 import mlflow
+
+
+LABEL_SMOOTHING = 0.05
 
 
 def _import_torch():
@@ -44,140 +49,53 @@ def _import_torch():
         ) from exc
 
 
-@dataclass
-class CellSample:
-    image: np.ndarray
-    label: int
-    source: str  # Same givens share a split, including duplicate source images.
-    jittered: bool = False  # from perturbed corners; training only
+class GridDataset:
+    """(cells, labels) of whole grids: `repeats` augmented copies of each, or each as it is."""
+
+    def __init__(self, samples: list[GridSample], repeats: int = 0):
+        self.samples = samples
+        self.repeats = repeats
+
+    def __len__(self) -> int:
+        return len(self.samples) * max(1, self.repeats)
+
+    def __getitem__(self, index: int):
+        torch, _, _, _ = _import_torch()
+        sample = self.samples[index % len(self.samples)]
+        if self.repeats:
+            rng = np.random.default_rng(int(torch.randint(2**62, ())))  # torch seeds each worker
+            other = self.samples[rng.integers(len(self.samples))].warp
+            cells, labels = augmented(sample, other, rng)
+        else:
+            cells, labels = cells_of(sample), sample.labels.astype(np.int64).ravel()
+        return torch.from_numpy(np.ascontiguousarray(cells)), torch.from_numpy(labels)
 
 
-class SudokuCellDataset:
-    """Torch dataset wrapper for Sudoku cell classification."""
-
-    def __init__(self, samples: list[CellSample], augment: bool):
-        torch, _, _, Dataset = _import_torch()
-
-        class _DatasetImpl(Dataset):
-            def __init__(self, inner_samples: list[CellSample], use_augment: bool):
-                self.samples = inner_samples
-                self.augment = use_augment
-
-            def __len__(self) -> int:
-                return len(self.samples)
-
-            def __getitem__(self, idx: int):
-                sample = self.samples[idx]
-                image = sample.image.copy()
-                label = int(sample.label)
-
-                if self.augment:
-                    image = apply_augmentations(image)
-
-                image = image.astype(np.float32) / 255.0
-                tensor = torch.from_numpy(image).unsqueeze(0)
-                return tensor, label
-
-        self.impl = _DatasetImpl(samples, augment)
+def _one_thread(_: int) -> None:
+    cv2.setNumThreads(1)
 
 
-def apply_augmentations(image: np.ndarray) -> np.ndarray:
-    """Apply lightweight CV augmentations for robustness."""
-    out = image.copy()
-
-    if random.random() < 0.1:
-        out = draw_highlight_ring(out)
-
-    if random.random() < 0.35:
-        alpha = random.uniform(0.85, 1.2)  # contrast
-        beta = random.uniform(-18, 18)  # brightness
-        out = cv2.convertScaleAbs(out, alpha=alpha, beta=beta)
-
-    if random.random() < 0.25:
-        k = random.choice([3, 5])
-        out = cv2.GaussianBlur(out, (k, k), sigmaX=0)
-
-    if random.random() < 0.2:
-        # Simulate anti-aliased thin strokes
-        out = cv2.erode(out, np.ones((2, 2), np.uint8), iterations=1)
-
-    if random.random() < 0.2:
-        # Simulate thick rendering
-        out = cv2.dilate(out, np.ones((2, 2), np.uint8), iterations=1)
-
-    if random.random() < 0.15:
-        noise = np.random.normal(0, 6, out.shape).astype(np.int16)
-        out = np.clip(out.astype(np.int16) + noise, 0, 255).astype(np.uint8)
-
-    return out
-
-
-def draw_highlight_ring(image: np.ndarray) -> np.ndarray:
-    """Circle the cell like a game's highlight of the selected digit.
-
-    Such rings survive binarization and made a circled 1 read as 9 or 6.
-    """
-    size = image.shape[0]
-    center = (round(size / 2 + random.uniform(-2, 2)), round(size / 2 + random.uniform(-2, 2)))
-    radius = round(size * random.uniform(0.38, 0.49))
-    out = image.copy()
-    cv2.circle(out, center, radius, random.randint(0, 60), random.randint(2, 4), cv2.LINE_AA)
-    return out
-
-
-def build_samples(
-    labels_path: Path,
-    input_size: int,
-    corners_path: Path = DEFAULT_CORNERS,
-    jitter_copies: int = 0,
-    jitter: float = 0.015,
-    seed: int = 0,
-) -> list[CellSample]:
-    """Cells warped from the reviewed corners, plus `jitter_copies` warps per
-    image from corners each moved up to `jitter` of the grid's side.
-
-    Detected corners are a few pixels off the reviewed ones, and a model
-    trained on exact crops alone misread a dark-theme 5 as 6 at 1% off.
-    """
-    rng = np.random.default_rng(seed)
-    with labels_path.open("r", encoding="utf-8") as f:
-        labels_data = json.load(f)
-
+def build_samples(labels_path: Path, corners_path: Path = DEFAULT_CORNERS) -> list[GridSample]:
+    """Grids warped from the reviewed corners, with some of their surroundings."""
     corners_by_name = load_corner_labels(corners_path)
-
-    samples: list[CellSample] = []
-
-    for image_name, grid in labels_data.items():
+    samples = []
+    for image_name, grid in json.loads(labels_path.read_text(encoding="utf-8")).items():
         image_path = resolve_image_path(image_name, labels_path)
         image = cv2.imread(str(image_path))
         if image is None:
             raise FileNotFoundError(f"Image not found or unreadable: {image_path}")
-
         corners = corners_by_name.get(image_path.name)
         if corners is None:
             raise ValueError(f"Missing ground-truth corners for {image_name}")
-        h, w = image.shape[:2]
-        points = corners * np.array([w, h])
-        side = np.linalg.norm(points - np.roll(points, 1, axis=0), axis=1).mean()
-        source = json.dumps(grid)
-        size = len(grid)  # 9x9, or 16x16 with values up to 16
-
-        for copy_index in range(1 + jitter_copies):
-            moved = points if copy_index == 0 else points + rng.uniform(-jitter, jitter, points.shape) * side
-            warped = warp_grid(image, moved.astype(np.float32), CELL_PX * size)
-            cells, _ = ocr_cells(prepare_grid_for_ocr(warped), size)
-            for row in range(size):
-                for col in range(size):
-                    cleaned = clean_cell(cells[row * size + col], cell_size=input_size)
-                    samples.append(CellSample(cleaned, int(grid[row][col]), source, copy_index > 0))
-
+        warp = padded_warp(image, corners * [image.shape[1], image.shape[0]], len(grid))
+        samples.append(GridSample(warp, np.array(grid), json.dumps(grid)))
     return samples
 
 
 def grouped_split(
-    samples: list[CellSample], val_ratio: float, seed: int
-) -> tuple[list[CellSample], list[CellSample]]:
-    """Keep every cell of a puzzle (including duplicate images) in one split."""
+    samples: list[GridSample], val_ratio: float, seed: int
+) -> tuple[list[GridSample], list[GridSample]]:
+    """Keep all images of a puzzle in one split."""
     sources = sorted({sample.source for sample in samples})
     if not 0 < val_ratio < 1 or len(sources) < 2:
         raise ValueError("Need at least two puzzles and 0 < val_ratio < 1")
@@ -230,42 +148,32 @@ def compute_metrics(logits, labels, num_classes: int = 10):
     }
 
 
-def class_weights_from_samples(samples: list[CellSample], num_classes: int = 10) -> np.ndarray:
-    counts = np.zeros(num_classes, dtype=np.float32)
-    for sample in samples:
-        counts[sample.label] += 1.0
-
-    counts[counts == 0] = 1.0
-    inv = 1.0 / counts
-    weights = inv / inv.sum() * len(inv)
-    return weights.astype(np.float32)
+def class_weights(samples: list[GridSample], num_classes: int = 10) -> np.ndarray:
+    """Rarer symbols count more, by the square root of how much rarer; the mean is 1."""
+    counts = np.bincount(np.concatenate([s.labels.ravel() for s in samples]), minlength=num_classes)
+    weights = 1 / np.sqrt(np.maximum(counts, 1))
+    return (weights / weights.mean()).astype(np.float32)
 
 
 def evaluate(model, data_loader, device, num_classes: int = 10):
-    torch, _, _, _ = _import_torch()
+    torch, nn, _, _ = _import_torch()
 
     model.eval()
-    all_logits = []
-    all_labels = []
-    total_loss = 0.0
-
-    criterion = torch.nn.CrossEntropyLoss()
-
+    all_logits, all_labels, exact, grids = [], [], 0, 0
     with torch.no_grad():
-        for images, labels in data_loader:
-            images = images.to(device)
-            labels = labels.to(device)
-            logits = model(images)
-            loss = criterion(logits, labels)
-            total_loss += float(loss.item())
-            all_logits.append(logits.cpu())
-            all_labels.append(labels.cpu())
-
-    logits = torch.cat(all_logits, dim=0)
-    labels = torch.cat(all_labels, dim=0)
-    metrics = compute_metrics(logits, labels, num_classes)
-    metrics["loss"] = total_loss / max(1, len(data_loader))
-    return metrics
+        for cells, labels in data_loader:
+            logits = model.read_grids(cells.flatten(0, 1).to(device), len(cells)).cpu()
+            right = logits.argmax(1).view(labels.shape) == labels
+            exact += int(right.all(1).sum())
+            grids += len(cells)
+            all_logits.append(logits)
+            all_labels.append(labels.flatten())
+    logits, labels = torch.cat(all_logits), torch.cat(all_labels)
+    return {
+        **compute_metrics(logits, labels, num_classes),
+        "loss": float(nn.functional.cross_entropy(logits, labels)),
+        "grid_exact": exact / max(1, grids),
+    }
 
 
 def parse_args() -> argparse.Namespace:
@@ -277,17 +185,18 @@ def parse_args() -> argparse.Namespace:
         help="JSON path: image -> 9x9 grid labels",
     )
     parser.add_argument("--epochs", type=int, default=60)
-    parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--batch-cells", type=int, default=648, help="Cells per step: 8 grids of 9x9")
+    parser.add_argument("--repeats", type=int, default=4, help="Augmented copies of each grid per epoch")
+    parser.add_argument("--workers", type=int, default=2, help="Processes that augment")
+    parser.add_argument("--lr", type=float, default=4e-3, help="Highest learning rate of the one-cycle schedule")
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--val-ratio", type=float, default=0.2)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--input-size", type=int, default=48)
     parser.add_argument(
-        "--arch", default="tiny_dsc_16-p-32-32-p-64-64-p-128-128",
-        help="custom_small_cnn, custom_cnn_v3, timm_mobilenetv3, or tiny_cnn_/tiny_dsc_<widths> (see model_arch)",
+        "--arch", default="grid_gray_16-p-32-32-p-64-64-p-128-128",
+        help="grid_gray_<widths> or grid_bgr_<widths> (see model_arch)",
     )
-    parser.add_argument("--patience", type=int, default=12)
+    parser.add_argument("--patience", type=int, default=60)
     parser.add_argument("--version", type=str, default="1.0.0")
     parser.add_argument(
         "--allow-dirty", action="store_true",
@@ -304,10 +213,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--num-classes", type=int, default=10,
         help="10 for 9x9 grids (blank, 1-9); 17 for 16x16 grids (blank, 1-9, A-G as 10-16)",
-    )
-    parser.add_argument(
-        "--corner-jitter-copies", type=int, default=0,
-        help="Extra training warps per image from perturbed corners (val uses the reviewed ones)",
     )
     return parser.parse_args()
 
@@ -328,79 +233,53 @@ def main() -> int:
 
     datasets = [(args.labels, args.corners)] + [(Path(l), Path(c)) for l, c in args.extra]
     samples = [
-        sample
-        for labels_path, corners_path in datasets
-        for sample in build_samples(
-            labels_path, args.input_size,
-            corners_path=corners_path,
-            jitter_copies=args.corner_jitter_copies,
-            seed=args.seed,
-        )
+        sample for labels_path, corners_path in datasets for sample in build_samples(labels_path, corners_path)
     ]
-    if max(sample.label for sample in samples) >= args.num_classes:
+    if max(sample.labels.max() for sample in samples) >= args.num_classes:
         raise ValueError(f"Labels exceed --num-classes {args.num_classes}")
-    if len(samples) < 50:
-        raise RuntimeError(
-            "Training dataset is too small. Add more labeled Sudoku images first."
-        )
+    if len({sample.labels.shape for sample in samples}) != 1:
+        raise ValueError("One model reads grids of one size")
 
     train_samples, val_samples = grouped_split(samples, args.val_ratio, args.seed)
-    val_samples = [sample for sample in val_samples if not sample.jittered]
-    train_dataset = SudokuCellDataset(train_samples, augment=True).impl
-    val_dataset = SudokuCellDataset(val_samples, augment=False).impl
-
+    batch = max(1, args.batch_cells // samples[0].labels.size)
     train_loader = DataLoader(
-        train_dataset,
-        batch_size=args.batch_size,
-        shuffle=True,
-        num_workers=0,
-        drop_last=False,
+        GridDataset(train_samples, args.repeats), batch_size=batch, shuffle=True, drop_last=True,
+        num_workers=args.workers, persistent_workers=args.workers > 0, worker_init_fn=_one_thread,
     )
-    val_loader = DataLoader(
-        val_dataset,
-        batch_size=args.batch_size,
-        shuffle=False,
-        num_workers=0,
-        drop_last=False,
-    )
+    val_loader = DataLoader(GridDataset(val_samples), batch_size=batch)
 
     model = create_model(args.arch, num_classes=args.num_classes).to(device)
-
-    class_weights = class_weights_from_samples(train_samples, args.num_classes)
     criterion = torch.nn.CrossEntropyLoss(
-        weight=torch.from_numpy(class_weights).to(device),
-        label_smoothing=0.1,
+        weight=torch.from_numpy(class_weights(train_samples, args.num_classes)).to(device),
+        label_smoothing=LABEL_SMOOTHING, ignore_index=IGNORED,
     )
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=args.lr, weight_decay=args.weight_decay
-    )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer, T_max=args.epochs
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        optimizer, args.lr, total_steps=args.epochs * len(train_loader), pct_start=0.15,
     )
 
     use_repo_mlruns("sudoku-cnn-ocr" if args.num_classes == 10 else "sudoku-cnn16-ocr")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "lr": args.lr,
-            "batch_size": args.batch_size,
+            "batch_size": batch * samples[0].labels.size,
+            "repeats": args.repeats,
             "epochs": args.epochs,
             "arch": args.arch,
             "version": args.version,
             "weight_decay": args.weight_decay,
-            "label_smoothing": 0.1,
+            "label_smoothing": LABEL_SMOOTHING,
             "early_stopping_patience": args.patience,
             "val_ratio": args.val_ratio,
             "seed": args.seed,
             "device": device.type,
-            "input_size": args.input_size,
             "optimizer": "AdamW",
-            "scheduler": "CosineAnnealingLR",
+            "scheduler": "OneCycleLR",
             "num_train_samples": len(train_samples),
             "num_val_samples": len(val_samples),
             "crop_source": "ground_truth",
             "split": "puzzle_group",
             "corners": repo_relative(args.corners),
-            "corner_jitter_copies": args.corner_jitter_copies,
             "num_classes": args.num_classes,
             "extra": json.dumps([[repo_relative(Path(l)), repo_relative(Path(c))] for l, c in args.extra]),
         })
@@ -425,28 +304,22 @@ def main() -> int:
         best_state = None
         best_confusion: list[list[int]] = []
         epochs_no_improve = 0
-        global_step = 0
 
         for epoch in range(1, args.epochs + 1):
             epoch_start = time.time()
             model.train()
             train_loss = 0.0
 
-            for images, labels in train_loader:
-                images = images.to(device)
-                labels = labels.to(device)
-
+            for cells, labels in train_loader:
                 optimizer.zero_grad(set_to_none=True)
-                logits = model(images)
-                loss = criterion(logits, labels)
+                logits = model.read_grids(cells.flatten(0, 1).to(device), len(cells))
+                loss = criterion(logits, labels.flatten().to(device))
                 loss.backward()
                 optimizer.step()
+                scheduler.step()
+                train_loss += loss.detach()
 
-                train_loss += float(loss.item())
-                global_step += 1
-                mlflow.log_metric("train_loss", loss.item(), step=global_step)
-
-            train_loss /= max(1, len(train_loader))
+            train_loss = float(train_loss) / max(1, len(train_loader))
             val_metrics = evaluate(model, val_loader, device, args.num_classes)
 
             score = (
@@ -465,11 +338,11 @@ def main() -> int:
                 f"val_acc={val_metrics['accuracy']:.4f} "
                 f"val_f1_digits={val_metrics['macro_f1_digits']:.4f} "
                 f"val_blank_precision={val_metrics['blank_precision']:.4f} "
-                f"score={score:.4f}"
+                f"grid_exact={val_metrics['grid_exact']:.3f} "
+                f"score={score:.4f} ({time.time() - epoch_start:.0f}s)", flush=True,
             )
 
             current_lr = optimizer.param_groups[0]["lr"]
-            scheduler.step()
             epoch_duration = time.time() - epoch_start
 
             epoch_metrics = {
@@ -478,6 +351,7 @@ def main() -> int:
                 "val_accuracy": val_metrics["accuracy"],
                 "val_macro_f1": val_metrics["macro_f1_digits"],
                 "val_blank_precision": val_metrics["blank_precision"],
+                "val_grid_exact": val_metrics["grid_exact"],
                 "score": score,
                 "lr": current_lr,
                 "epoch_duration_sec": epoch_duration,
@@ -491,7 +365,6 @@ def main() -> int:
                 best_state = {
                     "state_dict": copy.deepcopy(model.state_dict()),
                     "class_values": list(range(args.num_classes)),
-                    "input_size": args.input_size,
                     "version": args.version,
                     "arch": args.arch,
                     "best_score": best_score,

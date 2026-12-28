@@ -6,7 +6,7 @@ import cv2
 import numpy as np
 import pytest
 
-from backend.cv.cell_extractor import extract_cells, clean_cell
+from backend.cv.cell_extractor import extract_cells
 from backend.cv.detector import warp_grid
 from backend.cv.yolo_detector import YoloGridDetector
 from backend.ocr.cnn_digit_reader import CnnDigitReader
@@ -118,8 +118,7 @@ class TestEndToEnd16Kpt:
         cells = extract_cells(warped)
         assert len(cells) == 81
 
-        cleaned = [clean_cell(c) for c in cells]
-        grid, metadata = reader.recognize_grid_with_metadata(cleaned)
+        grid, metadata = reader.read(cells)
         givens = sum(1 for row in grid for c in row if c != 0)
         assert givens >= 17, f"Too few givens: {givens}"
 
