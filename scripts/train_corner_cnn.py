@@ -358,11 +358,16 @@ def to_input(images, device):
     return images.to(device).float() / 255.0
 
 
-def model_loss(model, images, corners, turns, sizes, sigma: float):
-    """(loss, predicted corners, turns, size indices). Images without a grid have no corners to learn."""
+def model_loss(model, images, corners, turns, sizes, sigma: float, amp: bool = False):
+    """(loss, predicted corners, turns, size indices). Images without a grid have no corners to learn.
+
+    `amp` runs the model in 16 bits on a GPU; the losses, with their tiny probabilities, stay in 32.
+    """
     torch, _, _ = _import_torch()
 
-    heatmaps, turn_logits, size_logits = model.logits(images)
+    with torch.autocast(images.device.type, dtype=torch.float16, enabled=amp):
+        outputs = model.logits(images)
+    heatmaps, turn_logits, size_logits = (output.float() for output in outputs)
     per_image, predicted = heatmap_loss(heatmaps, corners, sigma)
     has_grid = (sizes != 0).to(per_image.dtype)
     told = (turns >= 0).to(per_image.dtype)
@@ -454,6 +459,8 @@ def parse_args():
     parser.add_argument("--freeze-epochs", type=int, default=0)
     parser.add_argument("--heatmap-sigma", type=float, default=1.0, help="Target Gaussian, in heatmap pixels")
     parser.add_argument("--val-ratio", type=float, default=0.2)
+    parser.add_argument("--amp", action=argparse.BooleanOptionalAction, default=True,
+                        help="Mixed precision, on CUDA only")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=40)
     parser.add_argument("--version", type=str, default="2.0.0")
@@ -519,6 +526,8 @@ def main() -> int:
         {"params": head, "lr": args.head_lr},
     ], weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
+    amp = args.amp and device.type == "cuda"
+    scaler = torch.amp.GradScaler(device.type, enabled=amp)
 
     use_repo_mlruns("sudoku-corner-cnn")
     with mlflow.start_run() as run:
@@ -544,6 +553,7 @@ def main() -> int:
             "pretrained": args.pretrained and not args.arch.startswith("tiny_"),
             "num_params": sum(p.numel() for p in model.parameters()),
             "device": device.type,
+            "amp": amp,
         })
         tags = {
             **git_tags,
@@ -575,9 +585,11 @@ def main() -> int:
             train_loss = 0.0
             for images, *targets in train_loader:
                 optimizer.zero_grad(set_to_none=True)
-                loss, *_ = model_loss(model, to_input(images, device), *(t.to(device) for t in targets), args.heatmap_sigma)
-                loss.backward()
-                optimizer.step()
+                loss, *_ = model_loss(
+                    model, to_input(images, device), *(t.to(device) for t in targets), args.heatmap_sigma, amp)
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
                 train_loss += loss.item()
             train_loss /= max(1, len(train_loader))
             scheduler.step()
