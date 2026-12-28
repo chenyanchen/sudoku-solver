@@ -1,4 +1,4 @@
-"""Train a Digit CNN: every cell of a warped grid, blank or a symbol, from raw pixels.
+"""Train the Digit CNN: every cell of a warped grid, blank or a symbol, from raw pixels.
 
 A sample is a whole grid (scripts/digit_augment.py), because the model compares a
 cell with the rest of its grid (backend/cv/digit_cnn_arch.py).
@@ -245,8 +245,8 @@ def parse_args() -> argparse.Namespace:
         help="Another labeled dataset with its corner CSV, e.g. synthetic 16x16 grids",
     )
     parser.add_argument(
-        "--num-classes", type=int, default=10,
-        help="10 for 9x9 grids (blank, 1-9); 17 for 16x16 grids (blank, 1-9, A-G as 10-16)",
+        "--num-classes", type=int, default=17,
+        help="17: blank, 1-9, and A-G as 10-16. 10 for a model of 9x9 grids only",
     )
     return parser.parse_args()
 
@@ -294,7 +294,7 @@ def main() -> int:
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
 
-    use_repo_mlruns("sudoku-digit-cnn" if args.num_classes == 10 else "sudoku-digit-cnn-16x16")
+    use_repo_mlruns("sudoku-digit-cnn")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "lr": args.lr,

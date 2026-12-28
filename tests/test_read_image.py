@@ -13,7 +13,7 @@ IMAGE = np.full((100, 100, 3), 255, np.uint8)
 
 @pytest.fixture
 def seen(monkeypatch):
-    """Configure what the Grid CNN sees; returns the (reader, warp side, size) of each Digit CNN call."""
+    """Configure what the Grid CNN sees; returns the (warp side, size) of each Digit CNN call."""
     calls = []
 
     def configure(view):
@@ -22,11 +22,10 @@ def seen(monkeypatch):
                 return view
 
         monkeypatch.setattr(routes, "_get_grid_cnn", lambda: GridCnn())
-        monkeypatch.setattr(routes, "_get_digit_cnn", lambda: "9x9 model")
-        monkeypatch.setattr(routes, "_get_digit_cnn_16x16", lambda: "16x16 model")
+        monkeypatch.setattr(routes, "_get_digit_cnn", lambda: None)
 
         def read_digits(reader, warped, size):
-            calls.append((reader, warped.shape[0], size))
+            calls.append((warped.shape[0], size))
             # Two equal digits in a row: no solution. The reading stands as it is.
             return DigitReading([[5, 5] + [0] * (size - 2)] + [[0] * size for _ in range(size - 1)], {})
 
@@ -36,11 +35,11 @@ def seen(monkeypatch):
     return configure
 
 
-@pytest.mark.parametrize("size, model", [(9, "9x9 model"), (16, "16x16 model")])
-def test_a_grid_is_read_once_at_the_size_seen(seen, size, model):
+@pytest.mark.parametrize("size", [9, 16])
+def test_a_grid_is_read_once_at_the_size_seen(seen, size):
     calls = seen(GridView(QUAD, size, 0.9, 0.9))
     reading = routes.read_image(IMAGE)
-    assert calls == [(model, 50 * size, size)]
+    assert calls == [(50 * size, size)]
     assert reading.digits.grid[0][:2] == [5, 5]  # unsolvable, and not the recognizer's business
 
 

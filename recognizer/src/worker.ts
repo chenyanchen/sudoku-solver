@@ -46,10 +46,10 @@ async function load(): Promise<Models> {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = { wasm: url(ASSETS.ort) };
   const opencvReady = cvFactory({ locateFile: () => url(ASSETS.opencv) }).then(setOpenCV);
-  const [digit, digit16, grid] = await Promise.all([
-    loadModel(ASSETS.models.digit), loadModel(ASSETS.models.digit16), loadModel(ASSETS.models.grid), opencvReady,
+  const [digit, grid] = await Promise.all([
+    loadModel(ASSETS.models.digit), loadModel(ASSETS.models.grid), opencvReady,
   ]);
-  return { digit, digit16, grid };
+  return { digit, grid };
 }
 
 let loading: Promise<Models> | null = null;
@@ -108,8 +108,7 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
       const ms = performance.now() - start;
       const status = reading && statusOf(reading.digits.grid);
       const preview = reading ? renderPreview(image, reading) : null;
-      const size = reading?.digits.grid.length ?? 9;
-      const digitCnnVersion = size === 16 ? ASSETS.models.digit16.version : ASSETS.models.digit.version;
+      const digitCnnVersion = ASSETS.models.digit.version;
       const transfer = preview ? [preview.rgba.buffer] : [];
       self.postMessage({ id, reading, status, preview, width, height, ms, digitCnnVersion }, transfer);
     } finally {

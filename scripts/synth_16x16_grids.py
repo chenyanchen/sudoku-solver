@@ -1,6 +1,6 @@
 """Render synthetic 16x16 Sudoku grids (symbols 1-9 and A-G) for Digit CNN training.
 
-Real 16x16 uploads are rare, so the 16x16 Digit CNN learns its letters here.
+Real 16x16 uploads are rare, so the Digit CNN learns its letters here.
 Output has the layout of the real data, so the Digit CNN training script reads it
 with the same warp → binarize → cut path as real photos:
 

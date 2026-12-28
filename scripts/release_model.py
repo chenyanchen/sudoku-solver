@@ -2,7 +2,6 @@
 
 Usage:
     uv run python scripts/release_model.py digit-cnn --run-id <id> --version <YYYYMMDD.N>
-    uv run python scripts/release_model.py digit-cnn-16x16 --run-id <id> --version <YYYYMMDD.N>
     uv run python scripts/release_model.py grid-cnn --run-id <id> --version <YYYYMMDD.N>
 """
 
@@ -24,20 +23,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts._paths import GATE_LABELS  # noqa: E402
 from scripts._provenance import git_state  # noqa: E402
 from scripts._tracking import use_repo_mlruns  # noqa: E402
 
 RELEASES_DIR = REPO_ROOT / "models" / "releases"
-# The release gate: every labeled image, its givens read exactly by the web path,
-# so each image added to the labels is protected from then on. The test set stays
-# out: deciding releases on it would tune the model to it.
-GATE_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
-# Digit CNNs by grid size: (file name prefix, gate labels, env var the web path reads).
-# The 16x16 model trains on synthetic grids, so its gate is the real 16x16 uploads.
-DIGIT_CNNS = {
-    "digit-cnn": ("sudoku_digit_cnn", GATE_LABELS, "DIGIT_CNN_MODEL_PATH"),
-    "digit-cnn-16x16": ("sudoku_digit_cnn_16x16", REPO_ROOT / "data" / "labels" / "sudoku16_labels.json", "DIGIT_CNN_16X16_MODEL_PATH"),
-}
 
 
 def _validate_release_version(value: str) -> str:
@@ -110,28 +100,29 @@ def _write_release_metadata(
     )
 
 
-def _gate(digit_cnn: Path, labels: Path, candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
-    """Fail unless the web path reads every labeled image exactly, in Python and in the browser."""
+def _gate(candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
+    """Fail unless the web path reads every labeled image exactly, in Python and in the browser.
+
+    So each image added to the labels is protected from then on. The test set
+    stays out: deciding releases on it would tune the models to it.
+    """
     env = {"DIGIT_CNN_MODEL_PATH": str(RELEASES_DIR / "sudoku_digit_cnn.onnx"), **os.environ, **candidate}
     result = tmpdir / "gate.json"
     subprocess.run([
         sys.executable, str(REPO_ROOT / "scripts" / "eval_recognition.py"), "--strict",
-        "--digit-cnn", str(digit_cnn), "--labels", str(labels), "--output-json", str(result),
+        "--digit-cnn", env["DIGIT_CNN_MODEL_PATH"], "--output-json", str(result),
     ], cwd=REPO_ROOT, check=True, env=env)
     # The site reads in the browser (recognizer/): it must read every gate image as Python does.
-    subprocess.run([
-        sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py"), "--labels", str(labels),
-    ], cwd=REPO_ROOT, check=True, env=env)
+    subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py")], cwd=REPO_ROOT, check=True, env=env)
     gate = json.loads(result.read_text())["aggregate"]
     return {
-        "labels": str(labels.relative_to(REPO_ROOT)),
+        "labels": [str(labels.relative_to(REPO_ROOT)) for labels in GATE_LABELS],
         **{key: gate[key] for key in ("grid_exact", "false_positive_blank")},
         "total": gate["images"],
     }
 
 
-def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, str], kind: str = "digit-cnn") -> int:
-    prefix, gate_labels, model_env = DIGIT_CNNS[kind]
+def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
     client = MlflowClient()
     run = client.get_run(run_id)
 
@@ -156,7 +147,7 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
         pt_path = Path(local_path)
 
         # Run export
-        output_path = RELEASES_DIR / f"{prefix}_{release_version}.onnx"
+        output_path = RELEASES_DIR / f"sudoku_digit_cnn_{release_version}.onnx"
         if output_path.exists():
             raise SystemExit(f"Release already exists: {output_path}")
         result = subprocess.run(
@@ -170,14 +161,14 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        gate = _gate(output_path, gate_labels, {model_env: str(output_path)}, Path(tmpdir))
+        gate = _gate({"DIGIT_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
 
         split_path = Path(client.download_artifacts(run_id, "split.json", tmpdir))
         val_images = json.loads(split_path.read_text())["val"]
 
         _write_release_metadata(
             artifact_path=output_path,
-            model_type=kind.replace("-", "_"),
+            model_type="digit_cnn",
             model_version=release_version,
             run=run,
             metric_name="score",
@@ -189,7 +180,7 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
                 "release_gate": gate,
             },
         )
-        _replace_release(RELEASES_DIR / f"{prefix}.onnx", output_path)
+        _replace_release(RELEASES_DIR / "sudoku_digit_cnn.onnx", output_path)
 
     print(f"  Output:  {output_path}")
     return 0
@@ -229,10 +220,7 @@ def release_grid_cnn(run_id: str, release_version: str, release_git: dict[str, s
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        gates = [
-            _gate(RELEASES_DIR / f"{prefix}.onnx", labels, {"GRID_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
-            for prefix, labels, _ in DIGIT_CNNS.values()
-        ]
+        gate = _gate({"GRID_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
 
         _write_release_metadata(
             artifact_path=output_path,
@@ -242,7 +230,7 @@ def release_grid_cnn(run_id: str, release_version: str, release_git: dict[str, s
             metric_name="warp_iou",
             metric_value=warp_iou,
             release_git=release_git,
-            extra={"training_version": run.data.params.get("version"), "release_gate": gates},
+            extra={"training_version": run.data.params.get("version"), "release_gate": gate},
         )
         _replace_release(RELEASES_DIR / "sudoku_grid_cnn.onnx", output_path)
 
@@ -252,7 +240,7 @@ def release_grid_cnn(run_id: str, release_version: str, release_git: dict[str, s
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Release model from MLflow")
-    parser.add_argument("model", choices=[*DIGIT_CNNS, "grid-cnn"], help="Model type to release")
+    parser.add_argument("model", choices=["digit-cnn", "grid-cnn"], help="Model type to release")
     parser.add_argument(
         "--version",
         required=True,
@@ -268,8 +256,8 @@ def main() -> int:
 
     use_repo_mlruns()
     release_git, _ = git_state(args.allow_dirty)
-    if args.model in DIGIT_CNNS:
-        return release_digit_cnn(args.run_id, args.version, release_git, args.model)
+    if args.model == "digit-cnn":
+        return release_digit_cnn(args.run_id, args.version, release_git)
     return release_grid_cnn(args.run_id, args.version, release_git)
 
 

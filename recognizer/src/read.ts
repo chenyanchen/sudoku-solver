@@ -28,7 +28,7 @@ export async function readImage(models: Models, image: Mat): Promise<GridReading
     if (!view || (view.size !== 9 && view.size !== 16)) return null;
     const { corners, size } = view;
     const warped = s.own(warpGrid(fitted, corners, CELL_PX * size));
-    const digits = await readDigits(size === 16 ? models.digit16 : models.digit, warped, size);
+    const digits = await readDigits(models.digit, warped, size);
     return { digits, detector: 'grid_cnn' as const, corners };
   });
 }

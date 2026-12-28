@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts._paths import DEFAULT_CORNERS, load_corner_labels, resolve_image_path
+from scripts._paths import DEFAULT_CORNERS, GATE_LABELS, load_corner_labels, resolve_image_path
 
 from backend.api.routes import read_image
 from backend.cv.digits import read_digits
@@ -32,9 +32,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Compare the recognizer's readings with the labels")
     parser.add_argument(
         "--labels",
+        nargs="+",
         type=Path,
-        default=REPO_ROOT / "data" / "labels" / "sudoku_labels.json",
-        help="JSON path: image -> 9x9 grid labels",
+        default=GATE_LABELS,
+        help="JSON paths: image -> grid",
     )
     parser.add_argument(
         "--digit-cnn",
@@ -138,12 +139,12 @@ def merge_metrics(all_metrics):
 def main() -> int:
     args = parse_args()
 
-    with args.labels.open("r", encoding="utf-8") as f:
-        labels = json.load(f)
-
     digit_cnn = DigitCnn(model_path=args.digit_cnn)
 
-    labels = {name: grid for name, grid in labels.items() if any(fnmatch.fnmatch(name, pattern) for pattern in args.image_pattern)}
+    labels = {
+        name: (grid, path) for path in args.labels for name, grid in json.loads(path.read_text(encoding="utf-8")).items()
+        if any(fnmatch.fnmatch(name, pattern) for pattern in args.image_pattern)
+    }
     if not labels:
         raise ValueError("No labeled images match --image-pattern")
     corners_by_name = {}
@@ -153,9 +154,9 @@ def main() -> int:
     per_image = {}
 
     skipped = []
-    for image_name, truth in labels.items():
+    for image_name, (truth, labels_path) in labels.items():
         try:
-            image_path = resolve_image_path(image_name, args.labels)
+            image_path = resolve_image_path(image_name, labels_path)
         except FileNotFoundError:
             skipped.append(image_name)  # e.g. gitignored data/testset/local/ on another machine
             continue

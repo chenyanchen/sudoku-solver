@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts._paths import resolve_image_path
+from scripts._paths import GATE_LABELS, resolve_image_path
 
 from backend.api.routes import read_image
 
@@ -33,7 +33,7 @@ class Recognizer:
     def __init__(self) -> None:
         # The same models as the Python side, which reads them from the environment.
         models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
-            ("digit", "DIGIT_CNN_MODEL_PATH"), ("digit16", "DIGIT_CNN_16X16_MODEL_PATH"), ("grid", "GRID_CNN_MODEL_PATH"),
+            ("digit", "DIGIT_CNN_MODEL_PATH"), ("grid", "GRID_CNN_MODEL_PATH"),
         ) if os.getenv(env)]
         self._process = subprocess.Popen(
             ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],
@@ -69,13 +69,13 @@ def labeled_images(labels: Path, skip_missing: bool = False) -> list[Path]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("images", nargs="*", type=Path, help="default: every labeled image")
-    parser.add_argument("--labels", type=Path, default=REPO_ROOT / "data" / "labels" / "sudoku_labels.json")
+    parser.add_argument("--labels", nargs="+", type=Path, default=GATE_LABELS)
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--skip-missing", action="store_true",
                         help="only the labeled images on disk (CI: most are in the data lake, not in git)")
     args = parser.parse_args()
 
-    labeled = {path.resolve() for path in labeled_images(args.labels, args.skip_missing)}
+    labeled = {path.resolve() for labels in args.labels for path in labeled_images(labels, args.skip_missing)}
     paths = args.images or sorted(labeled)
     recognizer = Recognizer()
     results, same, failed = {}, 0, False

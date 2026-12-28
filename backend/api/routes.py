@@ -9,7 +9,6 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -30,8 +29,6 @@ from ..solver.backtracking import AMBIGUOUS, UNIQUE, UNSOLVABLE, SudokuSolver, c
 
 router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
-_DIGIT_CNN_16X16: DigitCnn | None = None
-_DIGIT_CNN_16X16_DEFAULT = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_digit_cnn_16x16.onnx"
 _GRID_CNN: GridCnn | None = None
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,30 +109,18 @@ def read_image(image: np.ndarray) -> GridReading | None:
     grid_cnn = _get_grid_cnn()
     image = fit_for_reading(image)
     view = grid_cnn.find(image) if grid_cnn else None
-    reader = {9: _get_digit_cnn, 16: _get_digit_cnn_16x16}.get(view.size, lambda: None)() if view else None
-    if reader is None:
+    if view is None or view.size not in (9, 16):
         return None
     warped = warp_grid(image, view.corners, CELL_PX * view.size)
-    return GridReading(read_digits(reader, warped, view.size), warped)
+    return GridReading(read_digits(_get_digit_cnn(), warped, view.size), warped)
 
 
 def _get_digit_cnn() -> DigitCnn:
-    """Load the 9x9 Digit CNN once."""
+    """Load the Digit CNN once."""
     global _DIGIT_CNN
     if _DIGIT_CNN is None:
         _DIGIT_CNN = DigitCnn(os.environ["DIGIT_CNN_MODEL_PATH"])
     return _DIGIT_CNN
-
-
-def _get_digit_cnn_16x16() -> DigitCnn | None:
-    """The 16x16 Digit CNN (blank, 1-9, A-G), or None to read 9x9 grids only."""
-    global _DIGIT_CNN_16X16
-    if _DIGIT_CNN_16X16 is None:
-        path = Path(os.getenv("DIGIT_CNN_16X16_MODEL_PATH", _DIGIT_CNN_16X16_DEFAULT))
-        if not path.exists():
-            return None
-        _DIGIT_CNN_16X16 = DigitCnn(path)
-    return _DIGIT_CNN_16X16
 
 
 @router.get("/health", response_model=HealthResponse)

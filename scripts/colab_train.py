@@ -1,4 +1,4 @@
-"""Train a Digit CNN (9x9 or 16x16) or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train the Digit CNN or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -25,7 +25,7 @@ Usage:
     uv run python scripts/colab_train.py --model grid-cnn --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {digit-cnn,digit-cnn-16x16,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {digit-cnn,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -76,20 +76,16 @@ class Kind:
     epochs: int
     patience: int
     val_ratio: float
-    splits: tuple[str, ...] = ("train",)
-    gate_labels: str = "data/labels/sudoku_labels.json"
+    splits: tuple[str, ...]
 
 
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
-    "digit-cnn": Kind("sudoku-digit-cnn", "scripts/train_digit_cnn.py",
-                      "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05),
-    # Reads both sizes: real 9x9 grids, and synthetic 16x16 ones for the letters (scripts/synth_16x16_grids.py).
-    "digit-cnn-16x16": Kind("sudoku-digit-cnn-16x16",
-                            "scripts/train_digit_cnn.py --num-classes 17"
-                            f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
-                            "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 60, 60, 0.05,
-                            ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
+    # It learns from real 9x9 grids, and the letters from synthetic 16x16 ones (scripts/synth_16x16_grids.py).
+    "digit-cnn": Kind("sudoku-digit-cnn",
+                      f"scripts/train_digit_cnn.py --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
+                      "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05,
+                      ("train", SYNTH_16)),
     "grid-cnn": Kind("sudoku-grid-cnn",
                        f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
                        "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
@@ -323,7 +319,7 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
                     [sys.executable, "scripts/eval_recognition.py", "--strict",
-                     "--digit-cnn", str(released if kind.release == "grid-cnn" else model), "--labels", kind.gate_labels,
+                     "--digit-cnn", str(released if kind.release == "grid-cnn" else model),
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
                     cwd=REPO_ROOT, env={**os.environ, "DIGIT_CNN_MODEL_PATH": str(released), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
@@ -404,10 +400,10 @@ def main() -> int:
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (digit CNNs), 80 (grid-cnn)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (grid-cnn)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit CNNs), 0.1 (grid-cnn)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (grid-cnn)")
     parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, grid_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")

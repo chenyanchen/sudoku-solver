@@ -64,7 +64,7 @@ The model that finds the **grid** in an image: its **corners** in **reading orde
 _Avoid_: detector, Corner CNN (corners are only a part of what it finds)
 
 **Digit CNN**:
-The model that reads the cells of a **grid** found by the **Grid CNN**: a **digit** or a **blank** for each. There is one for 9×9 and one for 16×16.
+The model that reads the cells of a **grid** found by the **Grid CNN**: a **digit** or a **blank** for each. One model reads both 9×9 and 16×16 grids.
 _Avoid_: OCR, OCR model, CNN (both models are CNNs)
 
 **Corners**:

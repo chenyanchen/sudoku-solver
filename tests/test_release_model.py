@@ -9,6 +9,8 @@ import pytest
 
 from scripts import release_model
 
+BOTH_SIZES = ["data/labels/sudoku_labels.json", "data/labels/sudoku16_labels.json"]
+
 
 def test_main_requires_explicit_run_id(monkeypatch):
     monkeypatch.setattr(
@@ -25,7 +27,7 @@ def test_main_requires_explicit_run_id(monkeypatch):
 def test_main_passes_explicit_run_id_to_cnn_release(monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_release_digit_cnn(run_id: str, release_version: str, release_git: dict, kind: str = "digit-cnn") -> int:
+    def fake_release_digit_cnn(run_id: str, release_version: str, release_git: dict) -> int:
         captured["run_id"] = run_id
         captured["release_version"] = release_version
         captured["release_git"] = release_git
@@ -84,7 +86,7 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
             assert kwargs["env"]["DIGIT_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
             compared.append(command)
         else:
-            assert "--strict" in command and "--image-pattern" not in command  # every label
+            assert "--strict" in command and not {"--image-pattern", "--labels"} & set(command)  # every label
             assert kwargs["env"]["DIGIT_CNN_MODEL_PATH"] == str(artifact)
             assert canonical.resolve() == old
             if not gate_passes:
@@ -115,11 +117,11 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
         assert metadata["val_images"] == ["b.jpg"]
         assert metadata["release_git_commit"] == "d00d"
         assert metadata["release_gate"] == {
-            "labels": "data/labels/sudoku_labels.json", "grid_exact": 16, "false_positive_blank": 0, "total": 16,
+            "labels": BOTH_SIZES, "grid_exact": 16, "false_positive_blank": 0, "total": 16,
         }
 
 
-@pytest.mark.parametrize("failing", [None, "sudoku_labels.json", "sudoku16_labels.json"])
+@pytest.mark.parametrize("failing", [None, "eval_recognition.py", "compare_recognizer.py"])
 def test_grid_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, failing):
     canonical, old = tmp_path / "sudoku_grid_cnn.onnx", tmp_path / "previous.onnx"
     old.write_bytes(b"old")
@@ -141,8 +143,8 @@ def test_grid_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, f
             artifact.write_bytes(b"new")
             return SimpleNamespace(returncode=0)
         assert kwargs["env"]["GRID_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
-        labels = Path(command[command.index("--labels") + 1]).name
-        if labels == failing:
+        assert "--labels" not in command  # every label
+        if Path(command[1]).name == failing:
             raise subprocess.CalledProcessError(1, command)
         if "--output-json" in command:
             Path(command[command.index("--output-json") + 1]).write_text(json.dumps(
@@ -156,8 +158,7 @@ def test_grid_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, f
         return
     release_model.release_grid_cnn("run", "20260922.1", {})
     assert canonical.resolve() == artifact and not old.exists()
-    gates = json.loads(artifact.with_suffix(".meta.json").read_text())["release_gate"]
-    assert [Path(gate["labels"]).name for gate in gates] == ["sudoku_labels.json", "sudoku16_labels.json"]
+    assert json.loads(artifact.with_suffix(".meta.json").read_text())["release_gate"]["labels"] == BOTH_SIZES
 
 
 def test_released_files_contain_no_local_paths():

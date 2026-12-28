@@ -7,8 +7,7 @@ import type { InferenceSession, Tensor } from 'onnxruntime-web';
 export type Model = (input: Float32Array | Uint8Array, dims: number[]) => Promise<Float32Array[]>;
 
 export interface Models {
-  digit: Model; // blank, 1-9
-  digit16: Model; // blank, 1-16
+  digit: Model; // blank, 1-16
   grid: Model; // corners, turns, size
 }
 
