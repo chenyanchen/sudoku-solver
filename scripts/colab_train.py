@@ -115,8 +115,9 @@ def colab_bin() -> str:
 class Runtime:
     """A Colab CLI session; `sh` runs bash on the VM and fails on a nonzero exit."""
 
-    def __init__(self, name: str, gpu: str):
+    def __init__(self, name: str, gpu: str, high_mem: bool):
         self.colab = colab_bin()
+        self.high_mem = high_mem
         self.name = name
         self.gpu = gpu
 
@@ -134,7 +135,7 @@ class Runtime:
     def create(self) -> None:
         log(f"creating runtime {self.name} ({self.gpu})")
         accel = [] if self.gpu.upper() == "CPU" else ["--gpu", self.gpu]
-        self.cli("new", "-s", self.name, *accel)
+        self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []))
         # Colab CLI 0.8.0: the first exec on a fresh runtime can hang forever when
         # its kernel start times out and retries (the retry's websocket is never
         # read). Warm the kernel with short, watched execs until one returns.
@@ -398,8 +399,11 @@ def main() -> int:
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
-    parser.add_argument("--parallel", type=int, default=2,
-                        help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
+    parser.add_argument("--high-mem", action=argparse.BooleanOptionalAction, default=True,
+                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Corner CNN seeds"
+                        " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
+    parser.add_argument("--parallel", type=int, default=3,
+                        help="Seeds trained at once; use 1 or 2 with --no-high-mem")
     parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 30 (ocr16), 80 (corner)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
@@ -425,7 +429,7 @@ def main() -> int:
     out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
     log(f"seeds {seeds}; artifacts -> {out_dir.relative_to(REPO_ROOT)}")
 
-    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu)
+    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu, args.high_mem)
     started = time.time()
     try:
         rt.create()
