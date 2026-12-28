@@ -71,6 +71,30 @@ class GridDataset:
         return torch.from_numpy(np.ascontiguousarray(cells)), torch.from_numpy(labels)
 
 
+class SizeBatches:
+    """Batches of about `cells` cells, each of grids of one size: 9x9 and 16x16 train one model."""
+
+    def __init__(self, samples: list[GridSample], repeats: int, cells: int, shuffle: bool = False):
+        self.shuffle = shuffle
+        by_size: dict[int, list[int]] = {}
+        for index in range(len(samples) * repeats):
+            by_size.setdefault(samples[index % len(samples)].labels.size, []).append(index)
+        self.groups = [(indices, max(1, cells // size)) for size, indices in by_size.items()]
+
+    def __len__(self) -> int:
+        return sum(-(-len(indices) // batch) for indices, batch in self.groups)
+
+    def __iter__(self):
+        batches = []
+        for indices, batch in self.groups:
+            if self.shuffle:
+                indices = random.sample(indices, len(indices))
+            batches += [indices[i : i + batch] for i in range(0, len(indices), batch)]
+        if self.shuffle:
+            random.shuffle(batches)
+        return iter(batches)
+
+
 def _one_thread(_: int) -> None:
     cv2.setNumThreads(1)
 
@@ -237,16 +261,13 @@ def main() -> int:
     ]
     if max(sample.labels.max() for sample in samples) >= args.num_classes:
         raise ValueError(f"Labels exceed --num-classes {args.num_classes}")
-    if len({sample.labels.shape for sample in samples}) != 1:
-        raise ValueError("One model reads grids of one size")
-
     train_samples, val_samples = grouped_split(samples, args.val_ratio, args.seed)
-    batch = max(1, args.batch_cells // samples[0].labels.size)
     train_loader = DataLoader(
-        GridDataset(train_samples, args.repeats), batch_size=batch, shuffle=True, drop_last=True,
+        GridDataset(train_samples, args.repeats),
+        batch_sampler=SizeBatches(train_samples, args.repeats, args.batch_cells, shuffle=True),
         num_workers=args.workers, persistent_workers=args.workers > 0, worker_init_fn=_one_thread,
     )
-    val_loader = DataLoader(GridDataset(val_samples), batch_size=batch)
+    val_loader = DataLoader(GridDataset(val_samples), batch_sampler=SizeBatches(val_samples, 1, args.batch_cells))
 
     model = create_model(args.arch, num_classes=args.num_classes).to(device)
     criterion = torch.nn.CrossEntropyLoss(
@@ -262,7 +283,7 @@ def main() -> int:
     with mlflow.start_run() as run:
         mlflow.log_params({
             "lr": args.lr,
-            "batch_size": batch * samples[0].labels.size,
+            "batch_cells": args.batch_cells,
             "repeats": args.repeats,
             "epochs": args.epochs,
             "arch": args.arch,

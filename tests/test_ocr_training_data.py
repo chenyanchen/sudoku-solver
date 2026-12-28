@@ -10,7 +10,7 @@ from backend.cv.cell_extractor import extract_cells
 from backend.solver.backtracking import SudokuSolver, is_valid_grid
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels
 from scripts.ocr_augment import IGNORED, PAD, GridSample, augmented, cells_of
-from scripts.train_cnn_ocr import REPO_ROOT, build_samples, grouped_split
+from scripts.train_cnn_ocr import REPO_ROOT, SizeBatches, build_samples, grouped_split
 
 LABELS = json.loads((REPO_ROOT / "data" / "labels" / "sudoku_labels.json").read_text())
 
@@ -67,6 +67,16 @@ def test_augmented_grids_keep_their_labels_unless_covered(size):
         covered += changed.any()
     assert 0 < covered < 20
     np.testing.assert_array_equal(sample.warp, before)  # the page itself is left alone
+
+
+def test_a_batch_holds_grids_of_one_size():
+    samples = [_printed(9)] * 10 + [_printed(16)] * 5
+    batches = SizeBatches(samples, 2, 648, shuffle=True)
+    drawn = list(batches)
+    assert len(drawn) == len(batches) == 3 + 5  # 20 grids by 8, 10 by 2
+    assert sorted(i for batch in drawn for i in batch) == list(range(30))  # every copy once
+    assert all(len({samples[i % 15].labels.size for i in batch}) == 1 for batch in drawn)
+    assert drawn != list(batches)
 
 
 @pytest.mark.parametrize("arch", ["grid_gray_4-p-8", "grid_bgr_4-p-8"])

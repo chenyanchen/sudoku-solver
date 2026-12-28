@@ -1,4 +1,4 @@
-"""Train the 9x9 OCR CNN or Corner CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train an OCR model (9x9 or 16x16) or the Corner CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -25,7 +25,7 @@ Usage:
     uv run python scripts/colab_train.py --model corner --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {cnn,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {cnn,cnn16,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -62,6 +62,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
+SYNTH_16 = "assets/synth_16x16"
 SYNTH_CORNER = "assets/synth_corner_v4"  # scripts/synth_corner_data.py output, under data/ and in the data lake
 
 
@@ -76,12 +77,19 @@ class Kind:
     patience: int
     val_ratio: float
     splits: tuple[str, ...] = ("train",)
+    gate_labels: str = "data/labels/sudoku_labels.json"
 
 
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
     "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py",
                 "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 60, 0.05),
+    # Digits from the real 9x9 grids, letters from synthetic ones (scripts/synth_16x16_grids.py).
+    "ocr16": Kind("sudoku-cnn16-ocr",
+                  "scripts/train_cnn_ocr.py --num-classes 17 --repeats 1"
+                  f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
+                  "scripts/export_cnn_onnx.py", "CNN16_MODEL_PATH", "cnn16", 30, 30, 0.1,
+                  ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
     "corner": Kind("sudoku-corner-cnn",
                    f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
                    "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
@@ -314,7 +322,7 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
                     [sys.executable, "scripts/eval_cnn_ocr.py", "--strict",
-                     "--cnn-model", str(model if kind.model_env == "CNN_MODEL_PATH" else ocr),
+                     "--cnn-model", str(ocr if kind.release == "corner-cnn" else model), "--labels", kind.gate_labels,
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
                     cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(ocr), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
@@ -392,10 +400,10 @@ def main() -> int:
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
     parser.add_argument("--parallel", type=int, default=2,
                         help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 80 (corner)")
-    parser.add_argument("--patience", type=int, help="Default: 60 (ocr), 80 (corner)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 30 (ocr16), 80 (corner)")
+    parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (corner)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (others)")
     parser.add_argument("--arch", help="Another architecture than the training script's default (see model_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
