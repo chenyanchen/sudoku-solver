@@ -9,7 +9,7 @@ A universal Sudoku solver — from web uploads to real-time screen overlays, wit
 A Grid CNN finds the grid's corners, which way up it is and its size → warp it flat → a Digit CNN reads the cells → solve the givens as read (backtracking). 9×9 and 16×16 grids.
 
 - **Site**: static pages on GitHub Pages. The image is read **in the browser** (`recognizer/`: TypeScript, OpenCV Wasm and ONNX Runtime Web, a port of the Python pipeline).
-- **API**: afterwards a Cloudflare Worker (`worker/`) keeps the reading in D1 and the image in R2 (no IP address, no file name), as training data and for the public solve rate; a weekly job moves the images to a private Hugging Face dataset. After each deploy, every upload is read again with the deployed release.
+- **API**: afterwards a Cloudflare Worker (`worker/`) keeps the reading in D1 and the image in R2 (no IP address, no file name), as training data and for the public solve rate; a daily job moves the images to a private Hugging Face dataset. After each deploy, every upload is read again with the deployed release.
 - **Python** (`backend/`): the reference pipeline that training, evaluation and the release gate use, plus a local FastAPI app, a macOS screen overlay (`screen_monitor/`) and a Label Studio ML backend (`ml_backend/`).
 
 Current releases are in `models/releases/`, each with a `.meta.json` that says how it was trained and what its release gate read.

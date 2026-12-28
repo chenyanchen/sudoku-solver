@@ -1,10 +1,11 @@
-# Weekly: the site's new uploads leave R2 (a small free tier, shared with other
+# Daily: the site's new uploads leave R2 (a small free tier, shared with other
 # buckets) for the private Hugging Face dataset. pages.yml does it before a rescore too.
 name: Archive uploads
 
 on:
   schedule:
-    - cron: "17 3 * * 1"
+    # Daily, because GitHub may delay or drop a scheduled run: the next one catches up.
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
