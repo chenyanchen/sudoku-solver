@@ -9,19 +9,19 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 _corner_cnn = None
-_cnn = None
+_digit_cnn = None
 
-_CNN_ENV = "CNN_MODEL_PATH"
-_CORNER_CNN_ENV = "CORNER_CNN_MODEL"
+_DIGIT_CNN_ENV = "DIGIT_CNN_MODEL_PATH"
+_CORNER_CNN_ENV = "CORNER_CNN_MODEL_PATH"
 
 
 def validate_backend_model_env() -> tuple[Path, Path]:
-    cnn_path = os.getenv(_CNN_ENV)
+    digit_cnn_path = os.getenv(_DIGIT_CNN_ENV)
     corner_cnn_path = os.getenv(_CORNER_CNN_ENV)
 
     missing = [
         name
-        for name, value in ((_CNN_ENV, cnn_path), (_CORNER_CNN_ENV, corner_cnn_path))
+        for name, value in ((_DIGIT_CNN_ENV, digit_cnn_path), (_CORNER_CNN_ENV, corner_cnn_path))
         if not value
     ]
     if missing:
@@ -29,9 +29,9 @@ def validate_backend_model_env() -> tuple[Path, Path]:
             "ML Backend requires explicit release model paths: " + ", ".join(missing)
         )
 
-    cnn = Path(cnn_path)
+    digit_cnn = Path(digit_cnn_path)
     corner_cnn = Path(corner_cnn_path)
-    for path, env_name in ((cnn, _CNN_ENV), (corner_cnn, _CORNER_CNN_ENV)):
+    for path, env_name in ((digit_cnn, _DIGIT_CNN_ENV), (corner_cnn, _CORNER_CNN_ENV)):
         if not path.exists():
             raise RuntimeError(f"{env_name} points to a missing file: {path}")
         meta_path = _meta_path(path)
@@ -40,7 +40,7 @@ def validate_backend_model_env() -> tuple[Path, Path]:
                 f"Release metadata file is missing for {env_name}: {meta_path}"
             )
 
-    return cnn, corner_cnn
+    return digit_cnn, corner_cnn
 
 
 def _meta_path(model_path: Path) -> Path:
@@ -71,10 +71,10 @@ def read_release_metadata(model_path: Path) -> dict[str, Any]:
 
 
 def current_release_versions() -> tuple[str, str]:
-    cnn_path, corner_cnn_path = validate_backend_model_env()
-    cnn_version = read_release_metadata(cnn_path)["model_version"]
+    digit_cnn_path, corner_cnn_path = validate_backend_model_env()
+    digit_cnn_version = read_release_metadata(digit_cnn_path)["model_version"]
     corner_cnn_version = read_release_metadata(corner_cnn_path)["model_version"]
-    return cnn_version, corner_cnn_version
+    return digit_cnn_version, corner_cnn_version
 
 
 def get_ls_url() -> str:
@@ -100,17 +100,17 @@ def get_ls_access_token() -> str:
 def get_corner_cnn():
     global _corner_cnn
     if _corner_cnn is None:
-        from backend.cv.corner_cnn_detector import CornerCnnDetector
+        from backend.cv.corner_cnn import CornerCnn
 
-        _corner_cnn = CornerCnnDetector(model_path=os.getenv(_CORNER_CNN_ENV))
+        _corner_cnn = CornerCnn(model_path=os.getenv(_CORNER_CNN_ENV))
     return _corner_cnn
 
 
-def get_cnn():
-    global _cnn
-    if _cnn is None:
-        cnn_path, _corner_cnn_path = validate_backend_model_env()
-        from backend.ocr.cnn_digit_reader import CnnDigitReader
+def get_digit_cnn():
+    global _digit_cnn
+    if _digit_cnn is None:
+        digit_cnn_path, _corner_cnn_path = validate_backend_model_env()
+        from backend.cv.digit_cnn import DigitCnn
 
-        _cnn = CnnDigitReader(model_path=cnn_path)
-    return _cnn
+        _digit_cnn = DigitCnn(model_path=digit_cnn_path)
+    return _digit_cnn

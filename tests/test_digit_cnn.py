@@ -1,16 +1,16 @@
-"""Tests for CNN OCR reader behavior."""
+"""Tests for the Digit CNN's reader."""
 
 from pathlib import Path
 
 import pytest
 
-from backend.ocr.cnn_digit_reader import CnnDigitReader
+from backend.cv.digit_cnn import DigitCnn
 from backend.solver.backtracking import is_valid_placement
 
 
-def test_cnn_reader_raises_for_missing_model(tmp_path: Path):
+def test_a_missing_model_raises(tmp_path: Path):
     with pytest.raises(FileNotFoundError):
-        CnnDigitReader(model_path=tmp_path / "missing.onnx")
+        DigitCnn(model_path=tmp_path / "missing.onnx")
 
 
 def test_is_valid_placement_checks_row_col_box():

@@ -16,7 +16,7 @@ import numpy as np
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..cv.cell_extractor import CELL_PX
-from ..cv.corner_cnn_detector import CornerCnnDetector
+from ..cv.corner_cnn import CornerCnn
 from ..cv.detector import warp_grid
 from ..models.schemas import (
     HealthResponse,
@@ -24,15 +24,15 @@ from ..models.schemas import (
     SolveRequest,
     SolveResponse,
 )
-from ..ocr.cnn_digit_reader import CnnDigitReader
-from ..ocr.pipeline import Recognition, recognize
+from ..cv.digit_cnn import DigitCnn
+from ..cv.digits import DigitReading, read_digits
 from ..solver.backtracking import SudokuSolver, conflicts, is_grid, is_valid_grid, solve_givens
 
 router = APIRouter()
-_CNN_READER: CnnDigitReader | None = None
-_CNN16_READER: CnnDigitReader | None = None
-_CNN16_DEFAULT = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_16x16_cnn.onnx"
-_CORNER_CNN: CornerCnnDetector | None = None
+_DIGIT_CNN: DigitCnn | None = None
+_DIGIT_CNN_16X16: DigitCnn | None = None
+_DIGIT_CNN_16X16_DEFAULT = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_digit_cnn_16x16.onnx"
+_CORNER_CNN: CornerCnn | None = None
 _LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -72,10 +72,10 @@ def image_to_base64(image: np.ndarray) -> str:
     return base64.b64encode(buffer).decode("utf-8")
 
 
-def _get_corner_cnn() -> CornerCnnDetector | None:
+def _get_corner_cnn() -> CornerCnn | None:
     global _CORNER_CNN
     if _CORNER_CNN is None:
-        _CORNER_CNN = CornerCnnDetector(model_path=os.getenv("CORNER_CNN_MODEL_PATH"))
+        _CORNER_CNN = CornerCnn(model_path=os.getenv("CORNER_CNN_MODEL_PATH"))
         if not _CORNER_CNN.is_ready:
             _LOGGER.info("Corner CNN unavailable: %s", _CORNER_CNN.load_error)
     return _CORNER_CNN if _CORNER_CNN.is_ready else None
@@ -83,7 +83,7 @@ def _get_corner_cnn() -> CornerCnnDetector | None:
 
 @dataclass
 class GridReading:
-    recognition: Recognition
+    digits: DigitReading
     warped: np.ndarray  # the grid, upright, CELL_PX per cell
     detector_name: str = "corner_cnn"
 
@@ -112,30 +112,30 @@ def read_image(image: np.ndarray) -> GridReading | None:
     corner_cnn = _get_corner_cnn()
     image = fit_for_reading(image)
     view = corner_cnn.find(image) if corner_cnn else None
-    reader = {9: _get_cnn_reader, 16: _get_cnn16_reader}.get(view.size, lambda: None)() if view else None
+    reader = {9: _get_digit_cnn, 16: _get_digit_cnn_16x16}.get(view.size, lambda: None)() if view else None
     if reader is None:
         return None
     warped = warp_grid(image, view.corners, CELL_PX * view.size)
-    return GridReading(recognize(reader, warped, view.size), warped)
+    return GridReading(read_digits(reader, warped, view.size), warped)
 
 
-def _get_cnn_reader() -> CnnDigitReader:
-    """Load the 9x9 OCR model once."""
-    global _CNN_READER
-    if _CNN_READER is None:
-        _CNN_READER = CnnDigitReader(os.environ["CNN_MODEL_PATH"])
-    return _CNN_READER
+def _get_digit_cnn() -> DigitCnn:
+    """Load the 9x9 Digit CNN once."""
+    global _DIGIT_CNN
+    if _DIGIT_CNN is None:
+        _DIGIT_CNN = DigitCnn(os.environ["DIGIT_CNN_MODEL_PATH"])
+    return _DIGIT_CNN
 
 
-def _get_cnn16_reader() -> CnnDigitReader | None:
-    """The 16x16 OCR model (blank, 1-9, A-G), or None to read 9x9 grids only."""
-    global _CNN16_READER
-    if _CNN16_READER is None:
-        path = Path(os.getenv("CNN16_MODEL_PATH", _CNN16_DEFAULT))
+def _get_digit_cnn_16x16() -> DigitCnn | None:
+    """The 16x16 Digit CNN (blank, 1-9, A-G), or None to read 9x9 grids only."""
+    global _DIGIT_CNN_16X16
+    if _DIGIT_CNN_16X16 is None:
+        path = Path(os.getenv("DIGIT_CNN_16X16_MODEL_PATH", _DIGIT_CNN_16X16_DEFAULT))
         if not path.exists():
             return None
-        _CNN16_READER = CnnDigitReader(path)
-    return _CNN16_READER
+        _DIGIT_CNN_16X16 = DigitCnn(path)
+    return _DIGIT_CNN_16X16
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -143,8 +143,8 @@ async def health_check():
     """Health check endpoint."""
     return HealthResponse(
         status="healthy",
-        cnn_model_loaded=True,
-        cnn_model_version=_get_cnn_reader().model_version,
+        digit_cnn_loaded=True,
+        digit_cnn_version=_get_digit_cnn().model_version,
     )
 
 
@@ -209,7 +209,7 @@ def recognize_sudoku(
 ):
     """Recognize a Sudoku grid from an uploaded image.
 
-    Detects the grid, extracts cells, and runs OCR.
+    Finds the grid and reads its digits.
     Returns the recognized grid — call `/api/v1/sudoku:solve` to solve it.
     A plain `def`: FastAPI runs it in a thread pool, so recognition does not
     block the event loop.
@@ -237,7 +237,7 @@ def recognize_sudoku(
     finally:
         _RECOGNIZE_SLOTS.release()
 
-    result = reading.recognition if reading else None
+    result = reading.digits if reading else None
     if reading is None:
         return RecognizeResponse(
             success=False,
@@ -250,9 +250,8 @@ def recognize_sudoku(
         grid=result.grid,
         detected_image=image_to_base64(reading.warped),
         detector_name=reading.detector_name,
-        ocr_confidence=result.metadata["average_confidence"],
-        ocr_engine="cnn",
-        ocr_model_version=result.metadata["model_version"],
-        ocr_latency_ms=sum(result.timing.values()),
+        confidence=result.metadata["average_confidence"],
+        digit_cnn_version=result.metadata["model_version"],
+        digits_latency_ms=sum(result.timing.values()),
         status=status,
     )

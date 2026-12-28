@@ -22,14 +22,14 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels, resolve_image_path
 
 from backend.api.routes import read_image
-from backend.ocr.pipeline import recognize
-from backend.ocr.cnn_digit_reader import CnnDigitReader, DEFAULT_CNN_MODEL
+from backend.cv.digits import read_digits
+from backend.cv.digit_cnn import DigitCnn, DEFAULT_DIGIT_CNN_MODEL
 from backend.cv.cell_extractor import CELL_PX
 from backend.cv.detector import warp_grid
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Evaluate Sudoku OCR models")
+    parser = argparse.ArgumentParser(description="Compare the recognizer's readings with the labels")
     parser.add_argument(
         "--labels",
         type=Path,
@@ -37,9 +37,9 @@ def parse_args() -> argparse.Namespace:
         help="JSON path: image -> 9x9 grid labels",
     )
     parser.add_argument(
-        "--cnn-model",
+        "--digit-cnn",
         type=Path,
-        default=DEFAULT_CNN_MODEL,
+        default=DEFAULT_DIGIT_CNN_MODEL,
         help="ONNX model path",
     )
     parser.add_argument(
@@ -49,7 +49,7 @@ def parse_args() -> argparse.Namespace:
         help="Optional output JSON path for aggregate metrics",
     )
     parser.add_argument("--detector", choices=["auto", "gt"], default="auto",
-                        help="auto: the web path; gt: the labeled corners, so that only the OCR is measured")
+                        help="auto: the web path; gt: the labeled corners, so that only the Digit CNN is measured")
     parser.add_argument("--image-pattern", nargs="+", default=["*"], help="Filename globs, e.g. 'IMG_86*.jpg' 'IMG_870[0-8].jpg'")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
     parser.add_argument("--strict", action="store_true", help="Exit nonzero unless every label's image was found and read exactly")
@@ -141,7 +141,7 @@ def main() -> int:
     with args.labels.open("r", encoding="utf-8") as f:
         labels = json.load(f)
 
-    cnn_reader = CnnDigitReader(model_path=args.cnn_model)
+    digit_cnn = DigitCnn(model_path=args.digit_cnn)
 
     labels = {name: grid for name, grid in labels.items() if any(fnmatch.fnmatch(name, pattern) for pattern in args.image_pattern)}
     if not labels:
@@ -162,7 +162,7 @@ def main() -> int:
         try:
             corners = corners_by_name[image_path.name] if args.detector == "gt" else None
             warped = load_warped_grid(image_path, corners, len(truth))
-            cnn_grid = recognize(cnn_reader, warped, warped.shape[0] // CELL_PX).grid
+            cnn_grid = read_digits(digit_cnn, warped, warped.shape[0] // CELL_PX).grid
             cnn_m = evaluate_single_grid(cnn_grid, truth)
             cnn_m["predicted"] = cnn_grid
         except (ValueError, FileNotFoundError, KeyError) as exc:
@@ -182,7 +182,7 @@ def main() -> int:
     if args.output_json is not None:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         with args.output_json.open("w", encoding="utf-8") as f:
-            json.dump({"model": str(args.cnn_model.resolve()), "detector": args.detector, "cnn": aggregate, "per_image": per_image}, f, ensure_ascii=False, indent=2)
+            json.dump({"model": str(args.digit_cnn.resolve()), "detector": args.detector, "aggregate": aggregate, "per_image": per_image}, f, ensure_ascii=False, indent=2)
         print(f"Saved metrics JSON: {args.output_json}")
 
     # A missing image is not a pass: the release gate must cover every label.

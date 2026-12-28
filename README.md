@@ -20,7 +20,7 @@ Python 3.13 with [uv](https://docs.astral.sh/uv/), Node 24.
 
 ```bash
 uv sync --extra dev
-export CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx
+export DIGIT_CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx
 uv run pytest
 uv run uvicorn backend.main:app --reload       # http://localhost:8000
 cd recognizer && npm ci && npm run build        # the browser recognizer, for the local app

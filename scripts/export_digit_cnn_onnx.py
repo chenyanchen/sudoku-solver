@@ -16,7 +16,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.cv.cell_extractor import CELL_PX, MARGIN
-from backend.ocr.model_arch import create_model
+from backend.cv.digit_cnn_arch import create_model
 from scripts._onnx import strip_stack_traces
 
 

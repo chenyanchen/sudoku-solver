@@ -1,4 +1,4 @@
-"""Warped grid → OCR → givens, shared by every entry point.
+"""Warped grid → Digit CNN → givens, shared by every entry point.
 
 A reading is right when its givens are the ones in the image. Whether they have
 a solution is the solver's question (`solve_givens`), asked afterwards: it does
@@ -14,13 +14,13 @@ from typing import Any
 
 import numpy as np
 
-from ..cv.cell_extractor import extract_cells
+from .cell_extractor import extract_cells
 from ..solver.backtracking import Grid
-from .cnn_digit_reader import CnnDigitReader
+from .digit_cnn import DigitCnn
 
 
 @dataclass
-class Recognition:
+class DigitReading:
     grid: Grid  # the givens, as the image shows them
     metadata: dict[str, Any]
     timing: dict[str, float] = field(default_factory=dict)
@@ -30,8 +30,8 @@ class Recognition:
         return sum(value != 0 for row in self.grid for value in row)
 
 
-def recognize(reader: CnnDigitReader, warped: np.ndarray, size: int = 9) -> Recognition:
+def read_digits(reader: DigitCnn, warped: np.ndarray, size: int = 9) -> DigitReading:
     """Read a warped size x size BGR grid (CELL_PX per cell)."""
     start = time.perf_counter()
     grid, metadata = reader.read(extract_cells(warped, size))
-    return Recognition(grid, metadata, {"ocr_ms": (time.perf_counter() - start) * 1000.0})
+    return DigitReading(grid, metadata, {"digits_ms": (time.perf_counter() - start) * 1000.0})

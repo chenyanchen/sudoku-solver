@@ -9,8 +9,8 @@ import pytest
 from backend.cv.cell_extractor import extract_cells
 from backend.solver.backtracking import SudokuSolver, is_valid_grid
 from scripts._paths import DEFAULT_CORNERS, load_corner_labels
-from scripts.ocr_augment import IGNORED, PAD, GridSample, augmented, cells_of
-from scripts.train_cnn_ocr import REPO_ROOT, SizeBatches, build_samples, grouped_split
+from scripts.digit_augment import IGNORED, PAD, GridSample, augmented, cells_of
+from scripts.train_digit_cnn import REPO_ROOT, SizeBatches, build_samples, grouped_split
 
 LABELS = json.loads((REPO_ROOT / "data" / "labels" / "sudoku_labels.json").read_text())
 
@@ -20,7 +20,7 @@ def test_training_uses_labeled_corners_and_keeps_puzzles_together(tmp_path):
     images.mkdir()
     image = np.full((100, 100, 3), 255, dtype=np.uint8)
     cv2.imwrite(str(images / "board.jpg"), image)
-    labels = tmp_path / "ocr.json"
+    labels = tmp_path / "labels.json"
     labels.write_text(json.dumps({"images/board.jpg": [[0] * 9 for _ in range(9)]}))
     corners = tmp_path / "labels.csv"
     corners.write_text(
@@ -82,7 +82,7 @@ def test_a_batch_holds_grids_of_one_size():
 @pytest.mark.parametrize("arch", ["grid_gray_4-p-8", "grid_bgr_4-p-8"])
 def test_a_cell_is_read_beside_the_rest_of_its_grid(arch):
     torch = pytest.importorskip("torch")
-    from backend.ocr.model_arch import create_model
+    from backend.cv.digit_cnn_arch import create_model
 
     model = create_model(arch, 10).eval()
     first, second = torch.randint(0, 256, (2, 81, 48, 48, 3), dtype=torch.uint8)

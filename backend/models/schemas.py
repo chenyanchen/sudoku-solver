@@ -9,7 +9,7 @@ class SudokuGrid(BaseModel):
     """A Sudoku grid."""
 
     cells: list[list[int]] = Field(
-        description="9x9 or 16x16 grid (0 for empty cells; in a 16x16 grid 10-16 are the letters A-G)"
+        description="9x9 or 16x16 grid (0 for blanks; in a 16x16 grid 10-16 are the letters A-G)"
     )
 
     class Config:
@@ -60,7 +60,7 @@ class RecognizeResponse(BaseModel):
     success: bool = Field(description="Whether recognition was successful")
     message: str = Field(description="Status message")
     grid: list[list[int]] | None = Field(
-        default=None, description="Recognized 9x9 or 16x16 grid (0 for empty cells, 10-16 for A-G)"
+        default=None, description="Recognized 9x9 or 16x16 grid (0 for blanks, 10-16 for A-G)"
     )
     detected_image: str | None = Field(
         default=None, description="Base64 encoded detected grid image"
@@ -68,17 +68,14 @@ class RecognizeResponse(BaseModel):
     detector_name: str | None = Field(
         default=None, description="Grid detector that found the puzzle"
     )
-    ocr_confidence: float | None = Field(
-        default=None, description="Average OCR confidence"
+    confidence: float | None = Field(
+        default=None, description="Average confidence of the givens"
     )
-    ocr_engine: str | None = Field(
-        default=None, description="OCR engine used for recognition"
+    digit_cnn_version: str | None = Field(
+        default=None, description="Version of the Digit CNN that read the grid"
     )
-    ocr_model_version: str | None = Field(
-        default=None, description="OCR model version"
-    )
-    ocr_latency_ms: float | None = Field(
-        default=None, description="OCR stage latency in milliseconds"
+    digits_latency_ms: float | None = Field(
+        default=None, description="Time the digits took to read, in milliseconds"
     )
     status: str | None = Field(
         default=None, description="What the solver says of the givens: unique, ambiguous (several solutions) or unsolvable"
@@ -89,9 +86,9 @@ class HealthResponse(BaseModel):
     """Health check response."""
 
     status: str = Field(description="Service status")
-    cnn_model_loaded: bool | None = Field(
-        default=None, description="Whether CNN OCR model is loaded and ready"
+    digit_cnn_loaded: bool | None = Field(
+        default=None, description="Whether the 9x9 Digit CNN is loaded and ready"
     )
-    cnn_model_version: str | None = Field(
-        default=None, description="Loaded CNN OCR model version"
+    digit_cnn_version: str | None = Field(
+        default=None, description="Version of the loaded 9x9 Digit CNN"
     )

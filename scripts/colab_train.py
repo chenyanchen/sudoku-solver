@@ -22,10 +22,10 @@ Needs:
 Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
-    uv run python scripts/colab_train.py --model corner --version 4.3.0
+    uv run python scripts/colab_train.py --model corner-cnn --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {cnn,cnn16,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {digit-cnn,digit-cnn-16x16,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ REPO_URL = "https://github.com/chenyanchen/sudoku-solver.git"
 REMOTE_REPO = "/content/sudoku-solver"
 REMOTE_OUT = "/content/out"
 # Colab images ship torch with CUDA; these are the rest of the `ml` extra the
-# OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
+# digits need (ultralytics/optuna/lightning are not used by train_digit_cnn.py).
 REMOTE_DEPS = "huggingface_hub>=1.0 timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
@@ -82,15 +82,15 @@ class Kind:
 
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
-    "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py",
-                "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 60, 0.05),
+    "digit-cnn": Kind("sudoku-digit-cnn", "scripts/train_digit_cnn.py",
+                "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05),
     # Digits from the real 9x9 grids, letters from synthetic ones (scripts/synth_16x16_grids.py).
-    "ocr16": Kind("sudoku-cnn16-ocr",
-                  "scripts/train_cnn_ocr.py --num-classes 17 --repeats 1"
+    "digit-cnn-16x16": Kind("sudoku-digit-cnn-16x16",
+                  "scripts/train_digit_cnn.py --num-classes 17 --repeats 1"
                   f" --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
-                  "scripts/export_cnn_onnx.py", "CNN16_MODEL_PATH", "cnn16", 30, 30, 0.1,
+                  "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_16X16_MODEL_PATH", "digit-cnn-16x16", 30, 30, 0.1,
                   ("train", SYNTH_16), "data/labels/sudoku16_labels.json"),
-    "corner": Kind("sudoku-corner-cnn",
+    "corner-cnn": Kind("sudoku-corner-cnn",
                    f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
                    "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
                    ("train", SYNTH_CORNER)),
@@ -316,16 +316,16 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
     """The strict release gate on every exported seed, all at once."""
     log("running the strict release gate on each seed")
     running = {}
-    ocr = REPO_ROOT / "models" / "releases" / "sudoku_digit_cnn.onnx"
+    released = REPO_ROOT / "models" / "releases" / "sudoku_digit_cnn.onnx"
     for seed in seeds:
         model = out_dir / f"seed{seed}.onnx"
         if model.exists():
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
-                    [sys.executable, "scripts/eval_cnn_ocr.py", "--strict",
-                     "--cnn-model", str(ocr if kind.release == "corner-cnn" else model), "--labels", kind.gate_labels,
+                    [sys.executable, "scripts/eval_recognition.py", "--strict",
+                     "--digit-cnn", str(released if kind.release == "corner-cnn" else model), "--labels", kind.gate_labels,
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
-                    cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(ocr), kind.model_env: str(model)},
+                    cwd=REPO_ROOT, env={**os.environ, "DIGIT_CNN_MODEL_PATH": str(released), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
                 )
     for seed, process in running.items():
@@ -376,7 +376,7 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
         gate_path = out_dir / f"seed{seed}_gate.json"
         result = "no result"
         if gate_path.exists():
-            g = json.loads(gate_path.read_text())["cnn"]
+            g = json.loads(gate_path.read_text())["aggregate"]
             ok = g["grid_exact"] == g["images"]
             result = (f"{'PASS' if ok else 'FAIL'} {g['grid_exact']}/{g['images']}"
                       f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
@@ -395,7 +395,7 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train a model on a Colab runtime created by the Colab CLI.")
-    parser.add_argument("--model", choices=KINDS, default="ocr")
+    parser.add_argument("--model", choices=KINDS, default="digit-cnn")
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
@@ -404,10 +404,10 @@ def main() -> int:
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 30 (ocr16), 80 (corner)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 30 (digit-cnn-16x16), 80 (corner-cnn)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (others)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (others)")
     parser.add_argument("--arch", help="Another architecture than the training script's default (see model_arch.py, corner_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")

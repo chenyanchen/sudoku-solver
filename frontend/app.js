@@ -225,15 +225,15 @@ class SudokuSolver {
         });
     }
 
-    uploadReading(file, { reading, status, width, height, ms, ocrModel }) {
+    uploadReading(file, { reading, status, width, height, ms, digitCnnVersion }) {
         const formData = new FormData();
         formData.append('image', file);
         formData.append('metadata', JSON.stringify({
             detector: reading ? reading.detector : null,
             status: reading ? status : null,
-            grid: reading ? reading.recognition.grid : null,
+            grid: reading ? reading.digits.grid : null,
             latency_ms: Math.round(ms * 10) / 10,
-            ocr_model: ocrModel || null,
+            ocr_model: digitCnnVersion || null,
             width,
             height,
         }));
@@ -280,12 +280,12 @@ class SudokuSolver {
                     if (reply.preview) {
                         this.displayPreviewRgba(reply.preview);
                     }
-                    if (!reply.reading || !reply.reading.recognition || !reply.reading.recognition.grid) {
+                    if (!reply.reading || !reply.reading.digits || !reply.reading.digits.grid) {
                         this.showMessage(t('noGrid'), 'warning');
                         return;
                     }
 
-                    const grid = reply.reading.recognition.grid;
+                    const grid = reply.reading.digits.grid;
                     this.recognized = grid;
                     this.setPuzzleMode();
                     this.displayEditableGrid(grid);

@@ -1,4 +1,4 @@
-"""Augmentation of whole warped grids for OCR training.
+"""Augmentation of whole warped grids for Digit CNN training.
 
 What one photo or screen does to a grid it does to all its cells: light, blur,
 colours, font size, corners a little off. So a grid is changed as a whole, then

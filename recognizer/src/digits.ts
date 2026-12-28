@@ -1,4 +1,4 @@
-// Port of backend/ocr/pipeline.py, extract_cells (backend/cv/cell_extractor.py) and CnnDigitReader.
+// Port of backend/cv/digits.py, extract_cells (backend/cv/cell_extractor.py) and DigitCnn.
 
 import type { Mat } from './cv.ts';
 import type { Model } from './model.ts';
@@ -16,13 +16,13 @@ export interface CellPrediction {
   confidence: number;
 }
 
-export interface Recognition {
+export interface DigitReading {
   grid: Grid; // the givens, as the image shows them
   predictions: CellPrediction[];
 }
 
 /** Read a warped size x size BGR grid. */
-export async function recognize(model: Model, warped: Mat, size = 9): Promise<Recognition> {
+export async function readDigits(model: Model, warped: Mat, size = 9): Promise<DigitReading> {
   const count = size * size;
   const [logits] = await model(cellPixels(warped.data, size), [count, CELL, CELL, 3]);
   const classes = logits.length / count; // class k is the value k, 0 is blank

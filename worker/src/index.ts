@@ -147,7 +147,7 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
   }
   let grid: Grid | null = null;
   if (meta.grid != null) {
-    // Allow unsolvable grids (which may contain repeated digits misread by OCR) as long as shape & range match.
+    // Allow unsolvable grids (which may contain repeated digits misread) as long as shape & range match.
     if (!isShapeValidGrid(meta.grid)) {
       return json({ detail: 'Invalid grid shape' }, 422, cors);
     }

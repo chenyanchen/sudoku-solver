@@ -2,7 +2,7 @@
 
     RESCORE_TOKEN=... HF_TOKEN=... python -m backend.rescore --version <commit>
 
-Needs CNN_MODEL_PATH, as the web app does, the `data` extra, and the Worker's
+Needs DIGIT_CNN_MODEL_PATH, as the web app does, the `data` extra, and the Worker's
 ADMIN_TOKEN as RESCORE_TOKEN: the uploads are read from the data lake
 (scripts/sync_data.py) and the readings posted to the Worker. The Pages
 workflow runs it after each deploy, once scripts/archive_uploads.py has moved
@@ -70,7 +70,7 @@ def main() -> None:
             start = time.perf_counter()
             reading = read_image(image) if image is not None else None
             latency_ms = (time.perf_counter() - start) * 1000.0
-            result = reading.recognition if reading else None
+            result = reading.digits if reading else None
             items.append({
                 "image_sha256": key.removeprefix("uploads/").split(".")[0],
                 "detector": reading.detector_name if reading else None,

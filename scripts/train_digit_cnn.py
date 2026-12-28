@@ -1,7 +1,7 @@
-"""Train the OCR model: every cell of a warped grid, blank or a symbol, from raw pixels.
+"""Train a Digit CNN: every cell of a warped grid, blank or a symbol, from raw pixels.
 
-A sample is a whole grid (scripts/ocr_augment.py), because the model compares a
-cell with the rest of its grid (backend/ocr/model_arch.py).
+A sample is a whole grid (scripts/digit_augment.py), because the model compares a
+cell with the rest of its grid (backend/cv/digit_cnn_arch.py).
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ from scripts._paths import DEFAULT_CORNERS, load_corner_labels, repo_relative, r
 from scripts._provenance import file_sha256, git_state
 from scripts._tracking import use_repo_mlruns
 
-from scripts.ocr_augment import IGNORED, GridSample, augmented, cells_of, padded_warp
+from scripts.digit_augment import IGNORED, GridSample, augmented, cells_of, padded_warp
 
-from backend.ocr.model_arch import create_model
+from backend.cv.digit_cnn_arch import create_model
 
 import mlflow
 
@@ -201,7 +201,7 @@ def evaluate(model, data_loader, device, num_classes: int = 10):
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train Sudoku OCR CNN model")
+    parser = argparse.ArgumentParser(description="Train the Digit CNN")
     parser.add_argument(
         "--labels",
         type=Path,
@@ -279,7 +279,7 @@ def main() -> int:
         optimizer, args.lr, total_steps=args.epochs * len(train_loader), pct_start=0.15,
     )
 
-    use_repo_mlruns("sudoku-cnn-ocr" if args.num_classes == 10 else "sudoku-cnn16-ocr")
+    use_repo_mlruns("sudoku-digit-cnn" if args.num_classes == 10 else "sudoku-digit-cnn-16x16")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "lr": args.lr,

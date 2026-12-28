@@ -4,7 +4,7 @@ Images that were **never used for training or tuning**, for measuring the
 full pipeline (`detect → OCR → decode → solve`):
 
 ```bash
-uv run python scripts/eval_cnn_ocr.py --labels data/testset/labels.json
+uv run python scripts/eval_recognition.py --labels data/testset/labels.json
 ```
 
 - `images/`: redistributable images (CC / GPL). Attribution is in `sources.json`.

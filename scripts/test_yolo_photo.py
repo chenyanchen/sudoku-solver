@@ -1,4 +1,4 @@
-"""Test YOLO grid detector + CNN OCR + solver on a single image.
+"""Test YOLO grid detector + Digit CNN + solver on a single image.
 
 Usage:
     uv run python scripts/test_yolo_photo.py data/raw/images/photo_1.jpg
@@ -16,9 +16,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.ocr.cnn_digit_reader import CnnDigitReader
+from backend.cv.digit_cnn import DigitCnn
 from camera_monitor.yolo_detector import YoloGridDetector
-from backend.ocr.pipeline import recognize
+from backend.cv.digits import read_digits
 from backend.solver.backtracking import solve_givens
 
 
@@ -50,12 +50,12 @@ def main() -> int:
     cv2.imwrite("/tmp/yolo_warped.png", warped)
     print("  warped saved to /tmp/yolo_warped.png")
 
-    # OCR + solve.
-    reader = CnnDigitReader(os.environ["CNN_MODEL_PATH"])
+    # Digits + solve.
+    reader = DigitCnn(os.environ["DIGIT_CNN_MODEL_PATH"])
 
-    result = recognize(reader, warped)
+    result = read_digits(reader, warped)
     solved = solve_givens(result.grid)
-    print(f"  OCR: {solved.status}, givens={result.givens}")
+    print(f"  Digits: {solved.status}, givens={result.givens}")
 
     if solved.solution is None:
         print("  Solve failed")

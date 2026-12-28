@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from backend.cv.cell_extractor import extract_cells
-from backend.ocr.cnn_digit_reader import CnnDigitReader
-from backend.ocr.pipeline import recognize
+from backend.cv.digit_cnn import DigitCnn
+from backend.cv.digits import read_digits
 
 
 class Session:
@@ -19,8 +19,8 @@ class Session:
         return [self.logits]
 
 
-def _reader(logits) -> CnnDigitReader:
-    reader = CnnDigitReader.__new__(CnnDigitReader)
+def _reader(logits) -> DigitCnn:
+    reader = DigitCnn.__new__(DigitCnn)
     reader._session, reader._input_name = Session(logits), "cells"
     reader._class_values, reader._model_version = list(range(logits.shape[1])), "test"
     return reader
@@ -34,7 +34,7 @@ def test_the_model_gets_the_pixels_of_every_cell_as_they_are(size):
     logits[size + 4, 7] = 6  # row 2, column 5: a 7, hardly likelier than a blank
     reader = _reader(logits)
 
-    result = recognize(reader, warped, size)
+    result = read_digits(reader, warped, size)
 
     cells = reader._session.cells
     assert cells.shape == (size * size, 48, 48, 3) and cells.dtype == np.uint8

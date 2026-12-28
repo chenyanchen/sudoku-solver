@@ -65,6 +65,6 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
       - run: uv run --extra data python -m backend.rescore --version "${GITHUB_SHA::7}"
         env:
-          CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
+          DIGIT_CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
           RESCORE_TOKEN: ${{ secrets.RESCORE_TOKEN }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Mat } from '../src/cv.ts';
 import { rint } from '../src/numeric.ts';
-import { cellPixels, recognize } from '../src/ocr.ts';
+import { cellPixels, recognize } from '../src/digits.ts';
 
 test('rint rounds half to even', () => {
   assert.deepEqual([0.5, 1.5, 2.5, -0.5, -1.5, 1.2, -1.7].map((x) => rint(x) + 0), [0, 2, 2, 0, -2, 1, -2]);
@@ -35,7 +35,7 @@ test('a cell reads as its most likely value', async () => {
   const logits = new Float32Array(81 * 10);
   for (let i = 0; i < 81; i++) logits[i * 10] = 5; // blank
   logits.set([1, 0, 0, 0, 0, 0, 0, 2, 0, 0], 13 * 10); // a doubtful 7 in r2c5
-  const { grid, predictions } = await recognize(async (cells, dims) => {
+  const { grid, predictions } = await readDigits(async (cells, dims) => {
     assert.deepEqual(dims, [81, 48, 48, 3]);
     assert.ok(cells instanceof Uint8Array);
     return [logits];

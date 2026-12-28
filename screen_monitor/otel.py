@@ -63,8 +63,8 @@ def setup_metrics(ring: TelemetryRing, port: int = 9092) -> None:
             step_duration.record(entry.capture_ms, {"step": "capture"})
         if entry.detect_ms > 0:
             step_duration.record(entry.detect_ms, {"step": "detect"})
-        if entry.ocr_ms > 0:
-            step_duration.record(entry.ocr_ms, {"step": "ocr"})
+        if entry.digits_ms > 0:
+            step_duration.record(entry.digits_ms, {"step": "digits"})
         if entry.solve_ms > 0:
             step_duration.record(entry.solve_ms, {"step": "solve"})
         if entry.render_ms > 0:

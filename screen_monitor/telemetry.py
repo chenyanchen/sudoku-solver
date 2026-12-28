@@ -13,7 +13,7 @@ class FrameTelemetry:
     fps: float = 0.0
     capture_ms: float = 0.0
     detect_ms: float = 0.0
-    ocr_ms: float = 0.0
+    digits_ms: float = 0.0
     solve_ms: float = 0.0
     render_ms: float = 0.0
     detect_cache_hit: bool = False

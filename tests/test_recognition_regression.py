@@ -1,4 +1,4 @@
-"""Regression tests for CNN OCR quality on sample screenshots."""
+"""Regression tests: exact readings of sample screenshots."""
 
 from pathlib import Path
 
@@ -8,9 +8,9 @@ import cv2
 import pytest
 
 from backend.api.routes import read_image
-from backend.ocr.pipeline import recognize
+from backend.cv.digits import read_digits
 from backend.cv.grid_detector import has_regular_grid_lines
-from backend.ocr.cnn_digit_reader import CnnDigitReader
+from backend.cv.digit_cnn import DigitCnn
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +42,7 @@ EXPECTED_SAMPLE_GRIDS = {
 }
 
 
-def _recognize_sample_grid(reader: CnnDigitReader, image_name: str) -> list[list[int]]:
+def _recognize_sample_grid(reader: DigitCnn, image_name: str) -> list[list[int]]:
     image_path = DATA_IMAGE_ROOT / image_name
     image = cv2.imread(str(image_path))
     if image is None:
@@ -52,18 +52,18 @@ def _recognize_sample_grid(reader: CnnDigitReader, image_name: str) -> list[list
     if reading is None:
         raise ValueError(f"Failed to detect Sudoku grid from: {image_path}")
 
-    return recognize(reader, reading.warped).grid
+    return read_digits(reader, reading.warped).grid
 
 
 @pytest.fixture(scope="module")
 def sample_grids() -> dict[str, list[list[int]]]:
-    model_path = os.getenv("CNN_MODEL_PATH")
+    model_path = os.getenv("DIGIT_CNN_MODEL_PATH")
     if model_path is None:
-        pytest.skip("CNN_MODEL_PATH not set")
+        pytest.skip("DIGIT_CNN_MODEL_PATH not set")
     if not Path(model_path).exists():
         pytest.skip(f"CNN model file is missing: {model_path}")
 
-    reader = CnnDigitReader(model_path=model_path)
+    reader = DigitCnn(model_path=model_path)
 
     return {
         image_name: _recognize_sample_grid(reader, image_name)
@@ -138,4 +138,4 @@ def test_sideways_photo_reads_as_upright(sample_grids, image_name, rotation):
     image = cv2.rotate(cv2.imread(str(DATA_IMAGE_ROOT / image_name)), rotation)
     reading = read_image(image)
     assert reading is not None
-    assert reading.recognition.grid == EXPECTED_SAMPLE_GRIDS[image_name]
+    assert reading.digits.grid == EXPECTED_SAMPLE_GRIDS[image_name]

@@ -30,7 +30,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.cv.corner_cnn_arch import SIZES
-from backend.cv.corner_cnn_detector import crop_around, image_order
+from backend.cv.corner_cnn import crop_around, image_order
 from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
 from scripts._provenance import file_sha256, file_sha256_many, git_state
 from scripts._tracking import use_repo_mlruns

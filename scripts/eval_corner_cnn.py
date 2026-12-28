@@ -1,7 +1,7 @@
 """Evaluate a Corner CNN model against reviewed corners.
 
 Per image: the largest corner error in cells, whether the size and the way up
-are right, and whether the OCR reads every given from these corners.
+are right, and whether the Digit CNN reads every given from these corners.
 
 Usage:
     uv run python scripts/eval_corner_cnn.py --model <candidate.onnx>
@@ -24,10 +24,10 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from backend.cv.cell_extractor import CELL_PX
-from backend.cv.corner_cnn_detector import DEFAULT_CORNER_CNN_MODEL, CornerCnnDetector, image_order
+from backend.cv.corner_cnn import DEFAULT_CORNER_CNN_MODEL, CornerCnn, image_order
 from backend.cv.detector import warp_grid
-from backend.ocr.cnn_digit_reader import DEFAULT_CNN_MODEL, CnnDigitReader
-from backend.ocr.pipeline import recognize
+from backend.cv.digit_cnn import DEFAULT_DIGIT_CNN_MODEL, DigitCnn
+from backend.cv.digits import read_digits
 from scripts._paths import load_corner_labels, resolve_image_path
 
 TESTSET = REPO_ROOT / "data" / "testset"
@@ -36,15 +36,15 @@ TESTSET = REPO_ROOT / "data" / "testset"
 def main() -> int:
     parser = argparse.ArgumentParser(description="Evaluate a Corner CNN model against reviewed corners")
     parser.add_argument("--model", type=Path, default=DEFAULT_CORNER_CNN_MODEL)
-    parser.add_argument("--cnn-model", type=Path, default=DEFAULT_CNN_MODEL, help="OCR model")
+    parser.add_argument("--digit-cnn", type=Path, default=DEFAULT_DIGIT_CNN_MODEL, help="9x9 Digit CNN")
     parser.add_argument("--labels", type=Path, default=TESTSET / "labels.json")
     parser.add_argument("--corners", type=Path, default=TESTSET / "corners.csv")
     args = parser.parse_args()
 
-    detector = CornerCnnDetector(model_path=str(args.model))
+    detector = CornerCnn(model_path=str(args.model))
     if not detector.is_ready:
         raise SystemExit(detector.load_error)
-    reader = CnnDigitReader(model_path=args.cnn_model)
+    reader = DigitCnn(model_path=args.digit_cnn)
     truth_corners = load_corner_labels(args.corners)
 
     rows = []
@@ -66,7 +66,7 @@ def main() -> int:
             row["size"] = view.size == len(truth)
             row["upright"] = found_turns == turns
             if row["size"] and len(truth) == 9:
-                row["exact"] = recognize(reader, warp_grid(image, view.corners, CELL_PX * 9)).grid == truth
+                row["exact"] = read_digits(reader, warp_grid(image, view.corners, CELL_PX * 9)).grid == truth
         rows.append(row)
         if row["err"] is None or row["err"] > 0.15 or not (row["size"] and row["upright"] and row["exact"]):
             print({**row, "err": row["err"] and round(row["err"], 2)})

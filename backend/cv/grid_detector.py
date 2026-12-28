@@ -610,8 +610,8 @@ def find_grid_with_debug(
 ) -> GridDetectionDebug:
     """Run the full grid detection pipeline and capture every intermediate step.
 
-    *reader* is an optional ``CnnDigitReader`` instance used to annotate the
-    cells montage with OCR predictions.
+    *reader* is an optional ``DigitCnn`` instance used to annotate the
+    cells montage with the Digit CNN's predictions.
     """
     debug = GridDetectionDebug()
     debug.original = image.copy()

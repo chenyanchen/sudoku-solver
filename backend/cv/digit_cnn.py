@@ -11,7 +11,7 @@ from typing import Any
 import numpy as np
 import onnxruntime as ort
 
-DEFAULT_CNN_MODEL = (
+DEFAULT_DIGIT_CNN_MODEL = (
     Path(__file__).resolve().parents[2]
     / "models"
     / "releases"
@@ -19,7 +19,7 @@ DEFAULT_CNN_MODEL = (
 )
 
 
-class CnnDigitReader:
+class DigitCnn:
     """Reads the cells of a grid with a self-trained CNN exported to ONNX."""
 
     def __init__(self, model_path: str | os.PathLike[str]):

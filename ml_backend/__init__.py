@@ -1,1 +1,1 @@
-"""Label Studio ML Backend for Sudoku grid detection and OCR."""
+"""Label Studio ML Backend for the corners and givens of Sudoku grids."""

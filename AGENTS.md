@@ -2,7 +2,7 @@
 
 Sudoku solver that reads a puzzle from an image (FastAPI web app, macOS screen overlay, Label Studio ML Backend). Python 3.13, `uv`. No linter or formatter is configured.
 
-Pipeline: **Corner CNN (corners, way up, size) → warp 50 px per cell → `backend/ocr/pipeline.recognize()` (OCR) → givens → solve → display**
+Pipeline: **Corner CNN (corners, way up, size) → warp 50 px per cell → `backend/cv/digits.read_digits()` (OCR) → givens → solve → display**
 
 Use the exact domain terms in `GLOSSARY.md` (`givens`, `reading`, `unique reading`, `misread`, `ambiguous`, `unsolvable`, `release gate`, `test set`). `README.md` is partly outdated—trust the code and this file over it.
 
@@ -10,17 +10,17 @@ Use the exact domain terms in `GLOSSARY.md` (`givens`, `reading`, `unique readin
 
 ```bash
 uv sync --extra dev          # pytest + labeling deps; other extras: ml, labeling, screen, viz
-export CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx   # required by web app, monitors, tests
+export DIGIT_CNN_MODEL_PATH=models/releases/sudoku_digit_cnn.onnx   # required by web app, monitors, tests
 
 uv run pytest                                  # all tests (ml tests skipped without --extra ml)
-uv run pytest tests/test_pipeline.py -k <name> # single test
+uv run pytest tests/test_digits.py -k <name> # single test
 uv run uvicorn backend.main:app --reload       # local web app (http://localhost:8000)
 uv run --extra screen python -m screen_monitor --debug
-CORNER_CNN_MODEL=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling python -m ml_backend --port 9090
+CORNER_CNN_MODEL_PATH=models/releases/sudoku_corner_cnn.onnx uv run --extra labeling python -m ml_backend --port 9090
 cd recognizer && npm run check && npm test && npm run build  # browser WASM/ONNX recognizer bundle
 cd worker && npm test && npx wrangler deploy                 # Cloudflare Worker (D1 + R2) API
 uv run --extra data python scripts/sync_data.py status --split train   # data lake sync, private Hugging Face dataset (train/testset/uploads/assets/<dir>)
-uv run python scripts/colab_train.py --version <x.y.z>       # OCR (--model corner: Corner CNN): Colab CLI runtime, 3 random seeds, download, always stops; then gate here
+uv run python scripts/colab_train.py --version <x.y.z>       # OCR (--model corner-cnn: Corner CNN): Colab CLI runtime, 3 random seeds, download, always stops; then gate here
 ```
 
 Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scripts/release_model.py`) must run from the **repo root** (keeps `mlruns/` paths relative) and refuse uncommitted changes unless `--allow-dirty` is passed.
@@ -28,8 +28,8 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 ## Architecture & Invariants
 
 - **Recognition and solving are decoupled**: a reading is right when its givens are the ones in the image. Whether they have a solution is asked afterwards (`solve_givens`) and never chooses, scores or changes a reading. The solver may only point out repeated givens (`conflicts`), for the uploader to fix. Do not bring back a "unique solution" check into recognition, its training or its gate.
-- **Single OCR path (`backend/ocr/pipeline.py`)**: Shared by all front ends, training, and eval. Training and inference must share the cell preprocessing and the architectures in `backend/ocr/model_arch.py` and `backend/cv/corner_cnn_arch.py`.
-- **Reading an image (`backend/api/routes.py: read_image`)**: images larger than `MAX_READ_SIDE` (2560px) scale down, then `CornerCnnDetector.find` looks at the whole image and at a crop around the corners it found. It returns the corners in **reading order** (the reader's top left first, however the photo is turned) and the size: 9 or 16 is warped and read by that size's OCR model; 0 (no grid) and 6 (known to the model, not supported yet) are not read. No OpenCV detection and no second attempt. OpenCV contours (`backend/cv/grid_detector.py`) remain for `screen_monitor/` and as proposals in labeling.
+- **Single OCR path (`backend/cv/digits.py`)**: Shared by all front ends, training, and eval. Training and inference must share the cell preprocessing and the architectures in `backend/cv/digit_cnn_arch.py` and `backend/cv/corner_cnn_arch.py`.
+- **Reading an image (`backend/api/routes.py: read_image`)**: images larger than `MAX_READ_SIDE` (2560px) scale down, then `CornerCnn.find` looks at the whole image and at a crop around the corners it found. It returns the corners in **reading order** (the reader's top left first, however the photo is turned) and the size: 9 or 16 is warped and read by that size's OCR model; 0 (no grid) and 6 (known to the model, not supported yet) are not read. No OpenCV detection and no second attempt. OpenCV contours (`backend/cv/grid_detector.py`) remain for `screen_monitor/` and as proposals in labeling.
 - **Solver (`backend/solver/backtracking.py`)**: 9×9 and 16×16 with a 100K-node budget (budget exhaustion counts as non-unique). Ambiguous puzzles still return a solution plus `undetermined` cells.
 - **Web & deployment**:
   - **Browser recognition (`recognizer/`)**: TypeScript/WASM/ONNX port of `read_image` + `solver.ts` bundled into `static/recognizer/`. `frontend/app.js` runs recognition & solving in a module Web Worker and uploads readings/corrections to the Cloudflare Worker (`worker/`).
@@ -42,13 +42,13 @@ Training, export, and release scripts (`scripts/{train,export,eval}_*.py`, `scri
 
 - **Test set (`data/testset/`)**: Report only—**never** train on it, tune to it, gate on it, or copy its images into `data/labels/` (`tests/test_testset.py` enforces separation).
 - **Labels & corners (`data/labels/`)**: Corners are in reading order (the reader's top left first). Every entry in `sudoku_labels.json` must have ≥1 solution. Train only on human-reviewed corners (`sudoku_corners.csv`), never predicted corners. Synthetic datasets (`data/synth_*`) are training-only.
-- **Release gate**: `scripts/release_model.py` requires the reading of every labeled image to be exact (`eval_cnn_ocr.py --strict`; 9×9 and, for the Corner CNN, 16×16 labels), and the browser recognizer to read each one as Python does (`scripts/compare_recognizer.py`, which `.github/workflows/test.yml` also runs on every change). Also verify `pytest` passes, and for Corner CNN changes run `eval_cnn_ocr.py --strict` and `compare_recognizer.py` with `CORNER_CNN_MODEL_PATH=<candidate>`.
+- **Release gate**: `scripts/release_model.py` requires the reading of every labeled image to be exact (`eval_recognition.py --strict`; 9×9 and, for the Corner CNN, 16×16 labels), and the browser recognizer to read each one as Python does (`scripts/compare_recognizer.py`, which `.github/workflows/test.yml` also runs on every change). Also verify `pytest` passes, and for Corner CNN changes run `eval_recognition.py --strict` and `compare_recognizer.py` with `CORNER_CNN_MODEL_PATH=<candidate>`.
 - **Experiment hygiene**: Compare runs on one device (MPS vs CPU vs CUDA differs) across 3 random seeds (not 0/1/2), as seeds alone swing gate outcomes.
 - **Data lake & Colab training**: The private Hugging Face dataset `sudoku-solver-data` holds the originals under 4 isolated prefixes (`uploads/`, `datasets/train/`, `datasets/testset/`, `assets/<dir>.tar`), synced via `scripts/sync_data.py` (`HF_TOKEN` from the env or keychain service `sudoku-solver-hf`). R2 is only the inbox of new uploads: `scripts/archive_uploads.py` (weekly in `.github/workflows/archive.yml`, and before each rescore) copies them to the lake unchanged and deletes them from R2 once the lake lists their SHA-256. Uploads keep their EXIF, GPS included: never make the dataset public or commit an upload to git with it. Colab GPU training: `scripts/colab_train.py` drives a runtime the Colab CLI creates (never borrow a browser notebook's), reads `HF_TOKEN` as `sync_data.py` does, and imports the runs into local `mlruns/` for `release_model.py`; `notebooks/train_colab.ipynb` is the interactive fallback.
 - **Versioning**: Training `MAJOR.MINOR.PATCH`; release `YYYYMMDD.N` via symlink `models/releases/<model>.onnx` + standalone `.meta.json` sidecar. Only the current release of each model stays in the tree (`release_model.py` deletes the one it replaces); older ones live in git history.
 
 ## Key Environment Variables
 
-- `CNN_MODEL_PATH`: **required** for web app, tests, and monitors.
-- `CNN16_MODEL_PATH`, `CORNER_CNN_MODEL_PATH`: web overrides (default to `models/releases/` symlinks).
-- `CORNER_CNN_MODEL`: **required** by `ml_backend/` (needs `.meta.json` sidecars alongside models).
+- `DIGIT_CNN_MODEL_PATH`: **required** for web app, tests, and monitors.
+- `DIGIT_CNN_16X16_MODEL_PATH`, `CORNER_CNN_MODEL_PATH`: web overrides (default to `models/releases/` symlinks).
+- `CORNER_CNN_MODEL_PATH`: **required** by `ml_backend/` (needs `.meta.json` sidecars alongside models).

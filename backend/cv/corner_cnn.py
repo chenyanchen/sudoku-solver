@@ -72,7 +72,7 @@ def image_order(corners: np.ndarray) -> tuple[np.ndarray, int]:
     return np.roll(corners, turns, axis=0), turns
 
 
-class CornerCnnDetector:
+class CornerCnn:
     """Finds the Sudoku grid in an image with a small CNN (backend/cv/corner_cnn_arch.py)."""
 
     def __init__(

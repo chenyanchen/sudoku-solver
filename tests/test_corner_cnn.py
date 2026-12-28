@@ -5,7 +5,7 @@ import random
 import numpy as np
 import pytest
 
-from backend.cv.corner_cnn_detector import PAD_COLOR, CornerCnnDetector, crop_around, image_order, reading_order
+from backend.cv.corner_cnn import PAD_COLOR, CornerCnn, crop_around, image_order, reading_order
 
 
 class Session:
@@ -20,7 +20,7 @@ class Session:
 
 
 def _detector(*passes):
-    detector = CornerCnnDetector.__new__(CornerCnnDetector)
+    detector = CornerCnn.__new__(CornerCnn)
     detector._input_name, detector._input_size = "input", 256
     detector._session = Session(*passes)
     return detector
@@ -58,7 +58,7 @@ def test_geometric_confidence_prefers_valid_perspective_quad():
         dtype=np.float32,
     )
 
-    score = CornerCnnDetector._geometric_confidence(corners, corners, 1000, 1000)
+    score = CornerCnn._geometric_confidence(corners, corners, 1000, 1000)
 
     assert score > 0.8
 
@@ -73,7 +73,7 @@ def test_geometric_confidence_penalizes_out_of_bounds_predictions():
         dtype=np.float32,
     )
 
-    score = CornerCnnDetector._geometric_confidence(corners_raw, corners_clipped, 1000, 1000)
+    score = CornerCnn._geometric_confidence(corners_raw, corners_clipped, 1000, 1000)
 
     assert score < 0.7
 

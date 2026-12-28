@@ -10,7 +10,7 @@ MARGIN = 1  # pixels trimmed from each side of a cell, most of a grid line
 def extract_cells(grid_image: np.ndarray, size: int = 9) -> np.ndarray:
     """The cells of a warped size x size BGR grid, row by row: (size * size, 48, 48, 3).
 
-    These pixels are what the OCR model sees, in training and in use.
+    These pixels are what the Digit CNN sees, in training and in use.
     """
     side = CELL_PX * size
     if grid_image.shape[:2] != (side, side):

@@ -9,7 +9,7 @@ import pytest
 from backend.cv.cell_extractor import extract_cells
 from backend.cv.detector import warp_grid
 from backend.cv.yolo_detector import YoloGridDetector
-from backend.ocr.cnn_digit_reader import CnnDigitReader
+from backend.cv.digit_cnn import DigitCnn
 from backend.solver.backtracking import SudokuSolver
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -85,7 +85,7 @@ class TestParseKeypoints16:
 
 
 class TestEndToEnd16Kpt:
-    """End-to-end tests: YOLO 16-kpt → adaptive extraction → CNN OCR → solve."""
+    """End-to-end tests: YOLO 16-kpt → adaptive extraction → Digit CNN → solve."""
 
     @pytest.fixture(scope="class")
     def detector(self):
@@ -97,10 +97,10 @@ class TestEndToEnd16Kpt:
 
     @pytest.fixture(scope="class")
     def reader(self):
-        cnn_path = os.environ.get("CNN_MODEL_PATH")
+        cnn_path = os.environ.get("DIGIT_CNN_MODEL_PATH")
         if not cnn_path:
-            pytest.skip("CNN_MODEL_PATH not set")
-        r = CnnDigitReader(model_path=cnn_path)
+            pytest.skip("DIGIT_CNN_MODEL_PATH not set")
+        r = DigitCnn(model_path=cnn_path)
         if not r.is_ready:
             pytest.skip(f"CNN model not available: {r.load_error}")
         return r
