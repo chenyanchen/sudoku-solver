@@ -218,7 +218,6 @@ export function isValidPlacement(grid: Grid, row: number, col: number, value: nu
   return true;
 }
 
-/** Whether `grid` is a 9x9 or 16x16 matrix of integers 0..size with no duplicate givens. */
 /** Is this a 9x9 or 16x16 grid of 0..size? */
 export function isGrid(grid: unknown): grid is Grid {
   if (!Array.isArray(grid)) return false;
@@ -227,6 +226,7 @@ export function isGrid(grid: unknown): grid is Grid {
     && row.every((cell) => Number.isInteger(cell) && cell >= 0 && cell <= n));
 }
 
+/** Is this such a grid, without conflicts? */
 export function isValidGrid(grid: unknown): grid is Grid {
   return isGrid(grid) && !conflicts(grid).length;
 }

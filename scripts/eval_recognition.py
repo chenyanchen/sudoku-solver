@@ -149,7 +149,7 @@ def main() -> int:
     corners_by_name = {}
     if args.detector == "gt":
         corners_by_name = load_corner_labels(args.corners)
-    cnn_metrics = []
+    metrics = []
     per_image = {}
 
     skipped = []
@@ -166,18 +166,18 @@ def main() -> int:
             cnn_m = evaluate_single_grid(cnn_grid, truth)
             cnn_m["predicted"] = cnn_grid
         except (ValueError, FileNotFoundError, KeyError) as exc:
-            cnn_m = evaluate_single_grid([[0] * len(truth) for _ in truth], truth)
-            cnn_m["error"] = str(exc)
-        cnn_metrics.append(cnn_m)
-        per_image[image_name] = cnn_m
-        if not cnn_m["grid_exact"]:
-            print(f"[{args.detector}] {image_name}: {cnn_m.get('error') or cnn_m['wrong']}")
+            m = evaluate_single_grid([[0] * len(truth) for _ in truth], truth)
+            m["error"] = str(exc)
+        metrics.append(m)
+        per_image[image_name] = m
+        if not m["grid_exact"]:
+            print(f"[{args.detector}] {image_name}: {m.get('error') or m['wrong']}")
 
     if skipped:
         print(f"\nSkipped {len(skipped)} labels whose image is missing: {skipped}")
     print("\n=== Aggregate ===")
-    aggregate = merge_metrics(cnn_metrics)
-    print("CNN:", aggregate)
+    aggregate = merge_metrics(metrics)
+    print(aggregate)
 
     if args.output_json is not None:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
@@ -186,7 +186,7 @@ def main() -> int:
         print(f"Saved metrics JSON: {args.output_json}")
 
     # A missing image is not a pass: the release gate must cover every label.
-    return int(args.strict and (bool(skipped) or aggregate["grid_exact"] != len(cnn_metrics)))
+    return int(args.strict and (bool(skipped) or aggregate["grid_exact"] != len(metrics)))
 
 
 if __name__ == "__main__":

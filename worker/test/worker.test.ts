@@ -258,17 +258,18 @@ test('stats are counted once per 10 minutes, and again after a rescore', async (
   assert.equal(await total(), 2);
 });
 
-test('sudoku:solve endpoint validates, solves, and reports invalid/no_solution', async () => {
+test('sudoku:solve tells conflicts from other unsolvable puzzles, and refuses what is no grid', async () => {
   const { env } = makeTestEnv();
   const clash = EMPTY_GRID.map((r) => r.slice());
   clash[0][0] = clash[0][1] = 5;
-  const rInvalid = (await (await worker.fetch(new Request('https://api.test/api/v1/sudoku:solve', {
+  const rClash = (await (await worker.fetch(new Request('https://api.test/api/v1/sudoku:solve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ grid: { cells: clash } }),
-  }), env)).json()) as { status: string; success: boolean };
-  assert.equal(rInvalid.status, 'invalid');
-  assert.equal(rInvalid.success, false);
+  }), env)).json()) as { status: string; success: boolean; conflicts: number[][] };
+  assert.equal(rClash.status, 'unsolvable');
+  assert.equal(rClash.success, false);
+  assert.deepEqual(rClash.conflicts, [[0, 0], [0, 1]]);
 
   const stuck = EMPTY_GRID.map((r) => r.slice());
   stuck[0] = [1, 2, 3, 4, 5, 6, 7, 8, 0];
@@ -277,8 +278,16 @@ test('sudoku:solve endpoint validates, solves, and reports invalid/no_solution',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ grid: { cells: stuck } }),
-  }), env)).json()) as { status: string };
-  assert.equal(rNoSol.status, 'no_solution');
+  }), env)).json()) as { status: string; conflicts: number[][] };
+  assert.equal(rNoSol.status, 'unsolvable');
+  assert.deepEqual(rNoSol.conflicts, []);
+
+  const noGrid = await worker.fetch(new Request('https://api.test/api/v1/sudoku:solve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grid: { cells: [[1, 2], [2, 1]] } }),
+  }), env);
+  assert.equal(noGrid.status, 422);
 });
 
 test('rejects oversized uploads with 413 and sets CORS headers on preflight', async () => {

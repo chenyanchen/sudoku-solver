@@ -41,16 +41,16 @@ class SolveResponse(BaseModel):
     original: list[list[int]] = Field(description="Original grid")
     solved: list[list[int]] | None = Field(description="Solved grid (if successful)")
     message: str = Field(description="Status message")
-    status: str = Field(description="solved, ambiguous (several solutions), no_solution or invalid")
+    status: str = Field(description="How many solutions the puzzle has: unique, ambiguous (several) or unsolvable")
     undetermined: list[list[int]] | None = Field(
         default=None,
-        description="When ambiguous: the [row, col] of every empty cell whose value differs "
+        description="When ambiguous: the [row, col] of every blank whose value differs "
         "between solutions (null if that could not be settled in time)",
     )
     conflicts: list[list[int]] | None = Field(
         default=None,
-        description="When invalid: the [row, col] of every given that is in its row, column or box twice "
-        "(null if this is no 9x9 or 16x16 grid)",
+        description="When unsolvable: the [row, col] of every given that is in its row, column or box twice; "
+        "empty if none is",
     )
 
 

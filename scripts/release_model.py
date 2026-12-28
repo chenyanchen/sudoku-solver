@@ -139,7 +139,7 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
     score = max((metric.value for metric in history), default=0.0)
     training_version = run.data.params.get("version")
 
-    print("CNN Release")
+    print("Digit CNN Release")
     print(f"  Run ID:  {run_id}")
     print(f"  Score:   {score:.4f}")
     print(f"  Version: {release_version}")
@@ -177,7 +177,7 @@ def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, 
 
         _write_release_metadata(
             artifact_path=output_path,
-            model_type=kind,
+            model_type=kind.replace("-", "_"),
             model_version=release_version,
             run=run,
             metric_name="score",

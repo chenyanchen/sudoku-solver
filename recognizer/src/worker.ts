@@ -14,7 +14,7 @@ import { opencv, scoped, setOpenCV, warpGrid, type Mat } from './cv.ts';
 import { decodeImage } from './image.ts';
 import { modelOf, type Model, type Models } from './model.ts';
 import { MAX_READ_SIDE, readImage, type GridReading } from './read.ts';
-import { conflicts, isGrid, isValidGrid, solve, solveUnique, statusOf, undeterminedCells, type Grid } from './solver.ts';
+import { conflicts, solve, solveUnique, statusOf, undeterminedCells, type Grid } from './solver.ts';
 
 /** Set by build.mjs: URLs relative to this script. */
 declare const ASSETS: {
@@ -62,23 +62,21 @@ function loaded(): Promise<Models> {
   return loading;
 }
 
-function solveGrid(grid: unknown) {
-  if (!isValidGrid(grid)) {
-    return {
-      success: false, original: grid, solved: null, status: 'invalid' as const,
-      conflicts: isGrid(grid) ? conflicts(grid) : null,
-    };
+function solveGrid(grid: Grid) {
+  const repeated = conflicts(grid);
+  if (repeated.length) {
+    return { success: false, original: grid, solved: null, status: 'unsolvable' as const, conflicts: repeated };
   }
   const { solution: unique, count } = solveUnique(grid);
   const solved = unique ?? solve(grid);
   if (!solved) {
-    return { success: false, original: grid, solved: null, status: 'no_solution' as const };
+    return { success: false, original: grid, solved: null, status: 'unsolvable' as const, conflicts: [] };
   }
   const undetermined = count > 1 ? undeterminedCells(grid, solved) : [];
   if (undetermined === null || undetermined.length > 0) {
     return { success: true, original: grid, solved, status: 'ambiguous' as const, undetermined };
   }
-  return { success: true, original: grid, solved, status: 'solved' as const };
+  return { success: true, original: grid, solved, status: 'unique' as const };
 }
 
 function renderPreview(image: Mat, reading: GridReading): { width: number; height: number; rgba: Uint8ClampedArray } {
@@ -126,7 +124,7 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
 // Pure-TS `solve` requests bypass the queue and model downloads.
 let queue = Promise.resolve();
 self.onmessage = ({ data }: MessageEvent<{ id?: number; file?: Blob; load?: boolean; solve?: Grid }>) => {
-  if (data && 'solve' in data) {
+  if (data?.solve) {
     self.postMessage({ id: data.id, solved: solveGrid(data.solve) });
     return;
   }

@@ -400,9 +400,9 @@ class SudokuSolver {
             this.solution = { givens: grid, solved: data.solved };
             this.shareButton.hidden = false;
         } else {
-            const reason = { no_solution: 'noSolution', invalid: 'invalid' };
-            this.showMessage(t(reason[data.status] || 'noSolution'), 'warning');
-            this.markConflicts(data.conflicts || []);
+            const conflicts = data.conflicts || [];
+            this.showMessage(t(conflicts.length ? 'conflicts' : 'noSolution'), 'warning');
+            this.markConflicts(conflicts);
             this.displayGrid(null, 'solvedGrid');
             this.solution = null;
             this.shareButton.hidden = true;

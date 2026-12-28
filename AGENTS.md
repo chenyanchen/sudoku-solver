@@ -4,7 +4,7 @@ Sudoku solver that reads a puzzle from an image (FastAPI web app, macOS screen o
 
 Pipeline: **Corner CNN (corners, way up, size) → warp 50 px per cell → `backend/cv/digits.read_digits()` (OCR) → givens → solve → display**
 
-Use the exact domain terms in `GLOSSARY.md` (`givens`, `reading`, `unique reading`, `misread`, `ambiguous`, `unsolvable`, `release gate`, `test set`). `README.md` is partly outdated—trust the code and this file over it.
+Use the exact domain terms in `GLOSSARY.md` (`Corner CNN`, `Digit CNN`, `recognition`, `givens`, `reading`, `exact reading`, `misread`, `unique puzzle`, `ambiguous`, `unsolvable`, `release gate`, `test set`; not `OCR`). `README.md` is partly outdated—trust the code and this file over it.
 
 ## Commands
 

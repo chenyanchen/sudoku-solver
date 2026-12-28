@@ -77,11 +77,13 @@ def test_solve_reports_why_it_failed():
     clash = [[0] * 9 for _ in range(9)]
     clash[0][0] = clash[0][1] = 5
     answer = client.post("/api/v1/sudoku:solve", json={"grid": {"cells": clash}}).json()
-    assert answer["status"] == "invalid" and answer["conflicts"] == [[0, 0], [0, 1]]
+    assert answer["status"] == "unsolvable" and answer["conflicts"] == [[0, 0], [0, 1]]
     stuck = [[0] * 9 for _ in range(9)]
     stuck[0][:8] = range(1, 9)
     stuck[1][8] = 9  # r1c9 can only be 9
-    assert client.post("/api/v1/sudoku:solve", json={"grid": {"cells": stuck}}).json()["status"] == "no_solution"
+    answer = client.post("/api/v1/sudoku:solve", json={"grid": {"cells": stuck}}).json()
+    assert answer["status"] == "unsolvable" and answer["conflicts"] == []
+    assert client.post("/api/v1/sudoku:solve", json={"grid": {"cells": [[1, 2], [2, 1]]}}).status_code == 422
 
 
 def test_pages_answer_head_requests():
