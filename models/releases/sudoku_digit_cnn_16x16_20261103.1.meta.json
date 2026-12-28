@@ -22,7 +22,7 @@
   "input_size": 48,
   "arch": "tiny_dsc_16-p-32-32-p-64-64-p-128-128",
   "best_score": 0.9999059163443315,
-  "model_type": "cnn16",
+  "model_type": "digit_cnn_16x16",
   "model_version": "20261103.1",
   "source_run_id": "619e67da980843d1b0e2d0c4bb56d00a",
   "source_experiment_id": "769931078675634278",

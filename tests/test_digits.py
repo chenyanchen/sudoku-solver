@@ -1,6 +1,6 @@
 """Tests for reading a warped grid. The solver has no part in it."""
 
-from backend.ocr.pipeline import _fill_inked_blanks
+from backend.cv.digits import _fill_inked_blanks
 
 
 def _grid_with_digits(scale):
@@ -16,27 +16,27 @@ def _grid_with_digits(scale):
     return img
 
 
-def test_ocr_cells_zooms_only_when_digits_are_small():
-    from backend.ocr.pipeline import ocr_cells
+def test_cut_cells_zooms_only_when_digits_are_small():
+    from backend.cv.digits import cut_cells
 
-    normal, zoomed = ocr_cells(_grid_with_digits(1.0))
+    normal, zoomed = cut_cells(_grid_with_digits(1.0))
     assert not zoomed and normal[0].shape[:2] == (48, 48)
 
-    small, zoomed = ocr_cells(_grid_with_digits(0.6))
+    small, zoomed = cut_cells(_grid_with_digits(0.6))
     assert zoomed and small[0].shape[0] < 48
 
 
 def test_pencil_marks_do_not_count_as_small_digits():
     import cv2
 
-    from backend.ocr.pipeline import ocr_cells
+    from backend.cv.digits import cut_cells
 
     img = _grid_with_digits(1.0)
     for r in range(9):
         for c in range(9):
             if (r + c) % 3 != 0:
                 cv2.putText(img, "5", (c * 50 + 20, r * 50 + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 1)
-    cells, zoomed = ocr_cells(img)
+    cells, zoomed = cut_cells(img)
     assert not zoomed and cells[0].shape[:2] == (48, 48)
 
 

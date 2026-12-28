@@ -8,8 +8,8 @@ from backend.main import app
 
 
 def test_startup_fails_on_missing_model(monkeypatch, tmp_path):
-    monkeypatch.setattr(routes, "_CNN_READER", None)
-    monkeypatch.setenv("CNN_MODEL_PATH", str(tmp_path / "missing.onnx"))
+    monkeypatch.setattr(routes, "_DIGIT_CNN", None)
+    monkeypatch.setenv("DIGIT_CNN_MODEL_PATH", str(tmp_path / "missing.onnx"))
 
     with pytest.raises(FileNotFoundError):
         with TestClient(app):
@@ -17,7 +17,7 @@ def test_startup_fails_on_missing_model(monkeypatch, tmp_path):
 
 
 def test_startup_loads_configured_model(monkeypatch):
-    monkeypatch.setattr(routes, "_CNN_READER", None)
+    monkeypatch.setattr(routes, "_DIGIT_CNN", None)
 
     with TestClient(app) as client:
-        assert client.get("/health").json()["cnn_model_loaded"] is True
+        assert client.get("/health").json()["digit_cnn_loaded"] is True

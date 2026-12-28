@@ -44,7 +44,7 @@ def extract_cells(grid_image: np.ndarray, margin: int = 1, size: int = 9) -> Lis
 
 def clean_cell(cell_image: np.ndarray, cell_size: int = 48) -> np.ndarray:
     """
-    Clean and normalize a cell image for OCR.
+    Clean and normalize a cell image for the Digit CNN.
     Simplified approach that preserves digit information.
 
     Args:

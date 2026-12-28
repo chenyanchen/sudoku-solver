@@ -84,11 +84,11 @@ def predict_corners(
     return results, float(detector.last_confidence)
 
 
-def predict_ocr(
+def predict_digits(
     image: np.ndarray,
     parsed_label_config: dict[str, Any],
     corner_cnn,
-    cnn,
+    digit_cnn,
 ) -> tuple[list[dict[str, Any]], float]:
     det = corner_cnn.detect(image) if corner_cnn.is_ready else None
     if det is not None:
@@ -98,9 +98,9 @@ def predict_ocr(
     else:
         warped = cv2.resize(image, (450, 450))
 
-    from backend.ocr.pipeline import recognize
+    from backend.cv.digits import read_digits
 
-    result = recognize(cnn, warped)
+    result = read_digits(digit_cnn, warped)
     grid = result.grid
     score = float(result.metadata.get("average_confidence") or 0.0)
     from_name, to_name = extract_textarea_binding(parsed_label_config)

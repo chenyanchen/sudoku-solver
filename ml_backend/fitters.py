@@ -36,7 +36,7 @@ def fit_corners(
     if missing:
         return {"status": "skipped", "reason": f"missing corners: {missing}"}
 
-    # The reviewed corners that Corner CNN and OCR training read.
+    # The reviewed corners that Corner CNN and Digit CNN training read.
     csv_path = repo_root / "data" / "labels" / "sudoku_corners.csv"
     csv_path.parent.mkdir(parents=True, exist_ok=True)
     fieldnames = [
@@ -89,7 +89,7 @@ def fit_corners(
     return {"status": "ok", "saved": filename}
 
 
-def fit_ocr(
+def fit_digits(
     annotation: dict[str, Any],
     task: dict[str, Any],
     parsed_label_config: dict[str, Any],

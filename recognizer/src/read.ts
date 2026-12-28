@@ -3,10 +3,10 @@
 import { opencv, scopedAsync, warpGrid, type Mat, type Quad } from './cv.ts';
 import { findGrid } from './corner.ts';
 import type { Models } from './model.ts';
-import { CELL_PX, recognize, type Recognition } from './ocr.ts';
+import { CELL_PX, readDigits, type DigitReading } from './digits.ts';
 
 export interface GridReading {
-  recognition: Recognition;
+  digits: DigitReading;
   detector: 'corner_cnn';
   corners: Quad; // from the reader's top left, in the image scaled to MAX_READ_SIDE
 }
@@ -28,7 +28,7 @@ export async function readImage(models: Models, image: Mat): Promise<GridReading
     if (!view || (view.size !== 9 && view.size !== 16)) return null;
     const { corners, size } = view;
     const warped = s.own(warpGrid(fitted, corners, CELL_PX * size));
-    const recognition = await recognize(size === 16 ? models.digit16 : models.digit, warped, size);
-    return { recognition, detector: 'corner_cnn' as const, corners };
+    const digits = await readDigits(size === 16 ? models.digit16 : models.digit, warped, size);
+    return { digits, detector: 'corner_cnn' as const, corners };
   });
 }

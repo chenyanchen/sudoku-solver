@@ -1,5 +1,5 @@
-// Port of prepare_grid_for_ocr and ocr_cells (backend/ocr/pipeline.py),
-// clean_cell (backend/cv/cell_extractor.py) and CnnDigitReader.
+// Port of prepare_grid and cut_cells (backend/cv/digits.py),
+// clean_cell (backend/cv/cell_extractor.py) and DigitCnn.
 
 import { crop, inverted, morph, ones, opencv, scoped, toGray, type Mat, type Scope } from './cv.ts';
 import type { Model } from './model.ts';
@@ -32,20 +32,20 @@ export interface CellPrediction {
   candidates: [digit: number, prob: number][];
 }
 
-export interface Recognition {
+export interface DigitReading {
   grid: Grid; // the givens, as the image shows them
   predictions: CellPrediction[];
 }
 
 /** Read a warped size x size grid. */
-export async function recognize(model: Model, warped: Mat, size = 9): Promise<Recognition> {
+export async function readDigits(model: Model, warped: Mat, size = 9): Promise<DigitReading> {
   const { cells, zoomed } = scoped((s) => cleanedCells(s, binarized(s, warped), size));
   // Zoomed digits are outside the training distribution: accept lower confidence.
   return fillInkedBlanks(await readCells(model, cells, size, zoomed ? ZOOMED_DIGIT_THRESHOLD : DIGIT_THRESHOLD));
 }
 
 /** Give blank-read cells with ink their top candidate, at its confidence. */
-export function fillInkedBlanks(read: Recognition): Recognition {
+export function fillInkedBlanks(read: DigitReading): DigitReading {
   const grid = read.grid.map((row) => row.slice());
   const predictions = read.predictions.map((pred) => {
     if (pred.value !== 0 || pred.confidence >= INKED_BLANK_PROB || !pred.candidates.length) return pred;
@@ -200,7 +200,7 @@ interface Reading {
 
 async function readCells(
   model: Model, cells: Cell[], size: number, digitThreshold: number,
-): Promise<Recognition> {
+): Promise<DigitReading> {
   const primary = await predict(model, cells.map((cell) => cell.clean));
   const readings = primary.map((probs) => readingOf(probs, digitThreshold));
   const unsure: number[] = [];

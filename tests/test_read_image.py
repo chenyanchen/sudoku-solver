@@ -1,11 +1,11 @@
-"""The web reading path: the Corner CNN says where, which way up and how large; the OCR reads that."""
+"""The web reading path: the Corner CNN says where, which way up and how large; the Digit CNN reads that."""
 
 import numpy as np
 import pytest
 
 from backend.api import routes
-from backend.cv.corner_cnn_detector import GridView
-from backend.ocr.pipeline import Recognition
+from backend.cv.corner_cnn import GridView
+from backend.cv.digits import DigitReading
 
 QUAD = np.float32([[10, 10], [90, 10], [90, 90], [10, 90]])
 IMAGE = np.full((100, 100, 3), 255, np.uint8)
@@ -13,7 +13,7 @@ IMAGE = np.full((100, 100, 3), 255, np.uint8)
 
 @pytest.fixture
 def seen(monkeypatch):
-    """Configure what the Corner CNN sees; returns the (reader, warp side, size) of each OCR call."""
+    """Configure what the Corner CNN sees; returns the (reader, warp side, size) of each Digit CNN call."""
     calls = []
 
     def configure(view):
@@ -22,15 +22,15 @@ def seen(monkeypatch):
                 return view
 
         monkeypatch.setattr(routes, "_get_corner_cnn", lambda: CornerCnn())
-        monkeypatch.setattr(routes, "_get_cnn_reader", lambda: "9x9 model")
-        monkeypatch.setattr(routes, "_get_cnn16_reader", lambda: "16x16 model")
+        monkeypatch.setattr(routes, "_get_digit_cnn", lambda: "9x9 model")
+        monkeypatch.setattr(routes, "_get_digit_cnn_16x16", lambda: "16x16 model")
 
-        def recognize(reader, warped, size):
+        def read_digits(reader, warped, size):
             calls.append((reader, warped.shape[0], size))
             # Two equal digits in a row: no solution. The reading stands as it is.
-            return Recognition([[5, 5] + [0] * (size - 2)] + [[0] * size for _ in range(size - 1)], {})
+            return DigitReading([[5, 5] + [0] * (size - 2)] + [[0] * size for _ in range(size - 1)], {})
 
-        monkeypatch.setattr(routes, "recognize", recognize)
+        monkeypatch.setattr(routes, "read_digits", read_digits)
         return calls
 
     return configure
@@ -41,7 +41,7 @@ def test_a_grid_is_read_once_at_the_size_seen(seen, size, model):
     calls = seen(GridView(QUAD, size, 0.9, 0.9))
     reading = routes.read_image(IMAGE)
     assert calls == [(model, 50 * size, size)]
-    assert reading.recognition.grid[0][:2] == [5, 5]  # unsolvable, and not the recognizer's business
+    assert reading.digits.grid[0][:2] == [5, 5]  # unsolvable, and not the recognizer's business
 
 
 @pytest.mark.parametrize("view", [None, GridView(QUAD, 0, 0.9, 0.9), GridView(QUAD, 6, 0.9, 0.9)])

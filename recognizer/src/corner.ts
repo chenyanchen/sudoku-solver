@@ -1,4 +1,4 @@
-// Port of backend/cv/corner_cnn_detector.py.
+// Port of backend/cv/corner_cnn.py.
 
 import { opencv, quadMat, scoped, scopedAsync, type Mat, type Point, type Quad } from './cv.ts';
 import type { Model } from './model.ts';

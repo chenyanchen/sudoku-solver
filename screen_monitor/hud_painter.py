@@ -26,7 +26,7 @@ def paint_debug_hud(painter: QPainter, ring: TelemetryRing) -> None:
     lines = [
         f"FPS: {avg_fps:5.1f}  (cur {entry.fps:5.1f})  State: {entry.state}",
         f"Capture: {entry.capture_ms:5.1f} ms  Detect: {entry.detect_ms:5.1f} ms  {'HIT' if entry.detect_cache_hit else ''}",
-        f"OCR: {entry.ocr_ms:5.1f} ms  Solve: {entry.solve_ms:5.1f} ms  {'HIT' if entry.solve_cache_hit else ''}",
+        f"Digits: {entry.digits_ms:5.1f} ms  Solve: {entry.solve_ms:5.1f} ms  {'HIT' if entry.solve_cache_hit else ''}",
         f"Stable: {entry.stable_count}  Givens: {entry.givens}",
     ]
 

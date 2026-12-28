@@ -99,7 +99,7 @@ def create_corner_model(arch: str = "heatmap", pretrained: bool = True):
 def _tiny_backbone(widths: list[int], context: bool = False):
     """Features at strides 4, 8, 16 and 32, as the timm backbone returns them."""
     _, _, nn, _ = _import()
-    from backend.ocr.model_arch import _conv_bn_relu
+    from backend.cv.digit_cnn_arch import _conv_bn_relu
 
     class Context(nn.Module):
         """Dilated separable convs and the image's mean feature, in a quarter-width bottleneck, added back."""

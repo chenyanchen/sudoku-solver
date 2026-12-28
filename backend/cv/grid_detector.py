@@ -610,8 +610,8 @@ def find_grid_with_debug(
 ) -> GridDetectionDebug:
     """Run the full grid detection pipeline and capture every intermediate step.
 
-    *reader* is an optional ``CnnDigitReader`` instance used to annotate the
-    cells montage with OCR predictions.
+    *reader* is an optional ``DigitCnn`` instance used to annotate the
+    cells montage with the Digit CNN's predictions.
     """
     debug = GridDetectionDebug()
     debug.original = image.copy()
@@ -659,11 +659,11 @@ def find_grid_with_debug(
         return debug
 
     # Build 9×9 cells montage.
-    from backend.ocr.pipeline import prepare_grid_for_ocr
+    from backend.cv.digits import prepare_grid
     from backend.cv.cell_extractor import extract_cells
 
-    ocr_grid = prepare_grid_for_ocr(warped)
-    cells = extract_cells(ocr_grid)
+    prepared = prepare_grid(warped)
+    cells = extract_cells(prepared)
 
     cell_h, cell_w = cells[0].shape[:2]
     montage_bgr = np.full((cell_h * 9, cell_w * 9, 3), 255, dtype=np.uint8)
@@ -672,7 +672,7 @@ def find_grid_with_debug(
         montage_bgr[r * cell_h:(r + 1) * cell_h, c * cell_w:(c + 1) * cell_w] = cell
 
     if reader is not None:
-        _, metadata = reader.recognize_grid_with_metadata(cells, threshold=None)
+        _, metadata = reader.read(cells, threshold=None)
         for pred in metadata["cell_predictions"]:
             val = int(pred["value"])
             if val != 0:

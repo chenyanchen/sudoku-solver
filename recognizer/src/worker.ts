@@ -4,7 +4,7 @@
 //
 //   {load: true}         -> {ready: ms} when it can read
 //   {id, solve: Grid}    -> {id, solved: SolvePayload}
-//   {id, file: Blob}     -> {id, ms, reading, status, preview, width, height, ocrModel} or {id, error}
+//   {id, file: Blob}     -> {id, ms, reading, status, preview, width, height, digitCnnVersion} or {id, error}
 
 /// <reference lib="webworker" />
 
@@ -108,12 +108,12 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
       const height = image.rows;
       const reading = await readImage(models, image);
       const ms = performance.now() - start;
-      const status = reading && statusOf(reading.recognition.grid);
+      const status = reading && statusOf(reading.digits.grid);
       const preview = reading ? renderPreview(image, reading) : null;
-      const size = reading?.recognition.grid.length ?? 9;
-      const ocrModel = size === 16 ? ASSETS.models.digit16.version : ASSETS.models.digit.version;
+      const size = reading?.digits.grid.length ?? 9;
+      const digitCnnVersion = size === 16 ? ASSETS.models.digit16.version : ASSETS.models.digit.version;
       const transfer = preview ? [preview.rgba.buffer] : [];
-      self.postMessage({ id, reading, status, preview, width, height, ms, ocrModel }, transfer);
+      self.postMessage({ id, reading, status, preview, width, height, ms, digitCnnVersion }, transfer);
     } finally {
       image.delete();
     }

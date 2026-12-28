@@ -13,9 +13,9 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-from ..cv.cell_extractor import clean_cell
+from .cell_extractor import clean_cell
 
-DEFAULT_CNN_MODEL = (
+DEFAULT_DIGIT_CNN_MODEL = (
     Path(__file__).resolve().parents[2]
     / "models"
     / "releases"
@@ -23,7 +23,7 @@ DEFAULT_CNN_MODEL = (
 )
 
 
-class CnnDigitReader:
+class DigitCnn:
     """Read Sudoku digits with a self-trained CNN model exported to ONNX."""
 
     def __init__(
@@ -66,10 +66,10 @@ class CnnDigitReader:
         """Model version string."""
         return self._model_version
 
-    def recognize_grid_with_metadata(
+    def read(
         self, cells: list[np.ndarray], threshold: float | None = None
     ) -> tuple[list[list[int]], dict[str, Any]]:
-        """Recognize a full Sudoku grid (81 or 256 cells) and return OCR metadata."""
+        """Recognize a full Sudoku grid (81 or 256 cells) and return how sure each cell is."""
         count = len(cells)
         size = math.isqrt(count)
         digit_threshold = threshold if threshold is not None else self.digit_threshold

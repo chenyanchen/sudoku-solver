@@ -13,7 +13,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from backend.ocr.cnn_digit_reader import DEFAULT_CNN_MODEL
+from backend.cv.digit_cnn import DEFAULT_DIGIT_CNN_MODEL
 
 from .app import CameraConfig, run_camera
 
@@ -28,8 +28,8 @@ def _parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--model",
-        default=os.getenv("CNN_MODEL_PATH", str(DEFAULT_CNN_MODEL)),
-        help="CNN OCR model path (fallback to CNN_MODEL_PATH env or default)",
+        default=os.getenv("DIGIT_CNN_MODEL_PATH", str(DEFAULT_DIGIT_CNN_MODEL)),
+        help="Digit CNN path (fallback to DIGIT_CNN_MODEL_PATH env or default)",
     )
     parser.add_argument(
         "--yolo-model",
@@ -39,7 +39,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--fps", type=int, default=30, help="Target display FPS")
     parser.add_argument("--min-givens", type=int, default=17)
     parser.add_argument("--min-confidence", type=float, default=0.30,
-                        help="Minimum OCR average confidence to accept (0.0-1.0)")
+                        help="Minimum average confidence of the digits to accept (0.0-1.0)")
     parser.add_argument("--yolo-conf", type=float, default=0.3,
                         help="YOLO detection confidence threshold")
     parser.add_argument("--debug", action="store_true")

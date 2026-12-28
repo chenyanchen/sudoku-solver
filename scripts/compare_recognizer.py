@@ -33,7 +33,7 @@ class Recognizer:
     def __init__(self) -> None:
         # The same models as the Python side, which reads them from the environment.
         models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
-            ("digit", "CNN_MODEL_PATH"), ("digit16", "CNN16_MODEL_PATH"), ("corner", "CORNER_CNN_MODEL_PATH"),
+            ("digit", "DIGIT_CNN_MODEL_PATH"), ("digit16", "DIGIT_CNN_16X16_MODEL_PATH"), ("corner", "CORNER_CNN_MODEL_PATH"),
         ) if os.getenv(env)]
         self._process = subprocess.Popen(
             ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],
@@ -88,8 +88,8 @@ def main() -> int:
         python_ms = (time.perf_counter() - start) * 1000
         reply = recognizer.read(image)
         browser = reply["reading"]
-        ours = python.recognition.grid if python else None
-        theirs = browser["recognition"]["grid"] if browser else None
+        ours = python.digits.grid if python else None
+        theirs = browser["digits"]["grid"] if browser else None
         results[str(path)] = {"python_ms": python_ms, "browser_ms": reply["ms"], "python": ours, "browser": theirs}
         if ours == theirs:
             same += 1

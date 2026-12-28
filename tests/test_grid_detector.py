@@ -7,7 +7,7 @@ from backend.cv.grid_detector import _fit_lattice, snap_to_lattice
 
 CELL, ORIGIN = 40, 100  # grid spans 100..460 px
 TRUTH = np.float32([[100, 100], [460, 100], [460, 460], [100, 460]])
-TOLERANCE = CELL / 4  # still read correctly by OCR
+TOLERANCE = CELL / 4  # still read exactly
 
 
 def _grid_image() -> np.ndarray:

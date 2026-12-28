@@ -1,8 +1,8 @@
 """Release a trained model from MLflow to models/releases/.
 
 Usage:
-    uv run python scripts/release_model.py cnn --run-id <id> --version <YYYYMMDD.N>
-    uv run python scripts/release_model.py cnn16 --run-id <id> --version <YYYYMMDD.N>
+    uv run python scripts/release_model.py digit-cnn --run-id <id> --version <YYYYMMDD.N>
+    uv run python scripts/release_model.py digit-cnn-16x16 --run-id <id> --version <YYYYMMDD.N>
     uv run python scripts/release_model.py corner-cnn --run-id <id> --version <YYYYMMDD.N>
 """
 
@@ -31,12 +31,12 @@ RELEASES_DIR = REPO_ROOT / "models" / "releases"
 # The release gate: every labeled image, its givens read exactly by the web path,
 # so each image added to the labels is protected from then on. The test set stays
 # out: deciding releases on it would tune the model to it.
-CNN_GATE_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
-# OCR models by grid size: (file name prefix, gate labels, env var the web path reads).
+GATE_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
+# Digit CNNs by grid size: (file name prefix, gate labels, env var the web path reads).
 # The 16x16 model trains on synthetic grids, so its gate is the real 16x16 uploads.
-CNN_KINDS = {
-    "cnn": ("sudoku_digit_cnn", CNN_GATE_LABELS, "CNN_MODEL_PATH"),
-    "cnn16": ("sudoku_16x16_cnn", REPO_ROOT / "data" / "labels" / "sudoku16_labels.json", "CNN16_MODEL_PATH"),
+DIGIT_CNNS = {
+    "digit-cnn": ("sudoku_digit_cnn", GATE_LABELS, "DIGIT_CNN_MODEL_PATH"),
+    "digit-cnn-16x16": ("sudoku_digit_cnn_16x16", REPO_ROOT / "data" / "labels" / "sudoku16_labels.json", "DIGIT_CNN_16X16_MODEL_PATH"),
 }
 
 
@@ -110,19 +110,19 @@ def _write_release_metadata(
     )
 
 
-def _gate(ocr_model: Path, labels: Path, candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
+def _gate(digit_cnn: Path, labels: Path, candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
     """Fail unless the web path reads every labeled image exactly, in Python and in the browser."""
-    env = {"CNN_MODEL_PATH": str(RELEASES_DIR / "sudoku_digit_cnn.onnx"), **os.environ, **candidate}
+    env = {"DIGIT_CNN_MODEL_PATH": str(RELEASES_DIR / "sudoku_digit_cnn.onnx"), **os.environ, **candidate}
     result = tmpdir / "gate.json"
     subprocess.run([
-        sys.executable, str(REPO_ROOT / "scripts" / "eval_cnn_ocr.py"), "--strict",
-        "--cnn-model", str(ocr_model), "--labels", str(labels), "--output-json", str(result),
+        sys.executable, str(REPO_ROOT / "scripts" / "eval_recognition.py"), "--strict",
+        "--digit-cnn", str(digit_cnn), "--labels", str(labels), "--output-json", str(result),
     ], cwd=REPO_ROOT, check=True, env=env)
     # The site reads in the browser (recognizer/): it must read every gate image as Python does.
     subprocess.run([
         sys.executable, str(REPO_ROOT / "scripts" / "compare_recognizer.py"), "--labels", str(labels),
     ], cwd=REPO_ROOT, check=True, env=env)
-    gate = json.loads(result.read_text())["cnn"]
+    gate = json.loads(result.read_text())["aggregate"]
     return {
         "labels": str(labels.relative_to(REPO_ROOT)),
         **{key: gate[key] for key in ("grid_exact", "false_positive_blank")},
@@ -130,8 +130,8 @@ def _gate(ocr_model: Path, labels: Path, candidate: dict[str, str], tmpdir: Path
     }
 
 
-def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], kind: str = "cnn") -> int:
-    prefix, gate_labels, model_env = CNN_KINDS[kind]
+def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, str], kind: str = "digit-cnn") -> int:
+    prefix, gate_labels, model_env = DIGIT_CNNS[kind]
     client = MlflowClient()
     run = client.get_run(run_id)
 
@@ -139,7 +139,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
     score = max((metric.value for metric in history), default=0.0)
     training_version = run.data.params.get("version")
 
-    print("CNN Release")
+    print("Digit CNN Release")
     print(f"  Run ID:  {run_id}")
     print(f"  Score:   {score:.4f}")
     print(f"  Version: {release_version}")
@@ -161,7 +161,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
             raise SystemExit(f"Release already exists: {output_path}")
         result = subprocess.run(
             [
-                sys.executable, str(REPO_ROOT / "scripts" / "export_cnn_onnx.py"),
+                sys.executable, str(REPO_ROOT / "scripts" / "export_digit_cnn_onnx.py"),
                 "--checkpoint", str(pt_path),
                 "--output", str(output_path),
             ],
@@ -177,7 +177,7 @@ def release_cnn(run_id: str, release_version: str, release_git: dict[str, str], 
 
         _write_release_metadata(
             artifact_path=output_path,
-            model_type=kind,
+            model_type=kind.replace("-", "_"),
             model_version=release_version,
             run=run,
             metric_name="score",
@@ -232,7 +232,7 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
 
         gates = [
             _gate(RELEASES_DIR / f"{prefix}.onnx", labels, {"CORNER_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
-            for prefix, labels, _ in CNN_KINDS.values()
+            for prefix, labels, _ in DIGIT_CNNS.values()
         ]
 
         _write_release_metadata(
@@ -253,7 +253,7 @@ def release_corner_cnn(run_id: str, release_version: str, release_git: dict[str,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Release model from MLflow")
-    parser.add_argument("model", choices=[*CNN_KINDS, "corner-cnn"], help="Model type to release")
+    parser.add_argument("model", choices=[*DIGIT_CNNS, "corner-cnn"], help="Model type to release")
     parser.add_argument(
         "--version",
         required=True,
@@ -269,8 +269,8 @@ def main() -> int:
 
     use_repo_mlruns()
     release_git, _ = git_state(args.allow_dirty)
-    if args.model in CNN_KINDS:
-        return release_cnn(args.run_id, args.version, release_git, args.model)
+    if args.model in DIGIT_CNNS:
+        return release_digit_cnn(args.run_id, args.version, release_git, args.model)
     return release_corner_cnn(args.run_id, args.version, release_git)
 
 

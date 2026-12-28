@@ -23,10 +23,10 @@ from scripts._paths import DEFAULT_CORNERS, load_corner_labels, repo_relative, r
 from scripts._provenance import file_sha256, git_state
 from scripts._tracking import use_repo_mlruns
 
-from backend.ocr.pipeline import ocr_cells, prepare_grid_for_ocr
+from backend.cv.digits import cut_cells, prepare_grid
 from backend.cv.cell_extractor import CELL_PX, clean_cell
 from backend.cv.detector import warp_grid
-from backend.ocr.model_arch import create_model
+from backend.cv.digit_cnn_arch import create_model
 
 import mlflow
 
@@ -165,7 +165,7 @@ def build_samples(
         for copy_index in range(1 + jitter_copies):
             moved = points if copy_index == 0 else points + rng.uniform(-jitter, jitter, points.shape) * side
             warped = warp_grid(image, moved.astype(np.float32), CELL_PX * size)
-            cells, _ = ocr_cells(prepare_grid_for_ocr(warped), size)
+            cells, _ = cut_cells(prepare_grid(warped), size)
             for row in range(size):
                 for col in range(size):
                     cleaned = clean_cell(cells[row * size + col], cell_size=input_size)
@@ -269,7 +269,7 @@ def evaluate(model, data_loader, device, num_classes: int = 10):
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train Sudoku OCR CNN model")
+    parser = argparse.ArgumentParser(description="Train the Digit CNN")
     parser.add_argument(
         "--labels",
         type=Path,
@@ -378,7 +378,7 @@ def main() -> int:
         optimizer, T_max=args.epochs
     )
 
-    use_repo_mlruns("sudoku-cnn-ocr" if args.num_classes == 10 else "sudoku-cnn16-ocr")
+    use_repo_mlruns("sudoku-digit-cnn" if args.num_classes == 10 else "sudoku-digit-cnn-16x16")
     with mlflow.start_run() as run:
         mlflow.log_params({
             "lr": args.lr,
