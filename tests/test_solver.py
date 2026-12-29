@@ -293,12 +293,12 @@ def keeps(rules: Rules, solution) -> bool:
         all(set(row) == whole for row in solution) and all(set(col) == whole for col in zip(*solution))
         and all({solution[r][c] for r, c in cells if regions[r][c] == k} == whole for k in range(size))
         and all(len({solution[r][c] for r, c in cage.cells}) == len(cage.cells)
-                and sum(solution[r][c] for r, c in cage.cells) == cage.total for cage in rules.cages)
+                and sum(solution[r][c] for r, c in cage.cells) == cage.sum for cage in rules.cages)
     )
 
 
 def cages_of(solution, rng: random.Random) -> tuple[Cage, ...]:
-    """Dominoes and single cells over the whole grid, with the totals of `solution`."""
+    """Dominoes and single cells over the whole grid, with the sums of `solution`."""
     size, left, cages = len(solution), {(r, c) for r in range(len(solution)) for c in range(len(solution))}, []
     for r in range(size):
         for c in range(size):
@@ -352,7 +352,7 @@ def test_a_digit_twice_in_a_cage_is_a_conflict():
     assert conflicts(grid, rules) == [(0, 2), (1, 3)] and conflicts(grid) == []
 
 
-def test_a_total_that_no_digits_reach_is_pointed_out_and_left_as_it_is():
+def test_a_sum_that_no_digits_reach_is_pointed_out_and_left_as_it_is():
     cages = (Cage(((0, 0), (0, 1)), 12), Cage(((0, 2), (0, 3)), 11), Cage(((5, 0), (5, 1)), 7))
     grid = [[0] * 6 for _ in range(6)]
     grid[5][0] = 6
@@ -361,7 +361,7 @@ def test_a_total_that_no_digits_reach_is_pointed_out_and_left_as_it_is():
     grid[0][2] = 1
     assert doubtful_cages(grid, cages) == [0, 1]
     assert solve_givens(grid, Rules(cages)).status == UNSOLVABLE
-    assert cages[0].total == 12
+    assert cages[0].sum == 12
 
 
 def test_solve_endpoint_takes_cages_and_regions():
@@ -371,13 +371,13 @@ def test_solve_endpoint_takes_cages_and_regions():
     empty = [[0] * 6 for _ in range(6)]
     with TestClient(app) as client:
         solve = lambda rules: client.post("/api/v1/sudoku:solve", json={"grid": {"cells": empty}, "rules": rules})
-        singles = [{"cells": [[r, c]], "total": SOLUTION_6[r][c]} for r in range(6) for c in range(6)]
+        singles = [{"cells": [[r, c]], "sum": SOLUTION_6[r][c]} for r in range(6) for c in range(6)]
         body = solve({"cages": singles}).json()
         assert body["status"] == "unique" and body["solved"] == SOLUTION_6
-        body = solve({"cages": [{"cells": [[0, 0], [0, 1]], "total": 12}]}).json()
+        body = solve({"cages": [{"cells": [[0, 0], [0, 1]], "sum": 12}]}).json()
         assert body["status"] == "unsolvable" and body["doubtful"] == [0] and body["conflicts"] == []
         assert solve({"regions": [list(row) for row in JIGSAW_6]}).json()["success"]
-        for wrong in ({"cages": singles + singles[:1]}, {"cages": [{"cells": [[0, 6]], "total": 3}]}, {"regions": empty}):
+        for wrong in ({"cages": singles + singles[:1]}, {"cages": [{"cells": [[0, 6]], "sum": 3}]}, {"regions": empty}):
             assert solve(wrong).status_code == 422
 
 

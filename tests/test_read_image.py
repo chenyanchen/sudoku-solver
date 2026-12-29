@@ -12,6 +12,18 @@ QUAD = np.float32([[10, 10], [90, 10], [90, 90], [10, 90]])
 IMAGE = np.full((100, 100, 3), 255, np.uint8)
 
 
+class CageCnn:
+    """Sees `lines` and `sums`: at first those of a classic grid that shows no boxes."""
+
+    def __init__(self, size):
+        self.lines, self.sums = np.zeros((4, size, size), bool), np.zeros((size, size), int)
+        self.lines[[0, 2], :, -1] = self.lines[[1, 3], -1] = True
+
+    def read(self, image, corners, size):
+        assert size == len(self.sums)
+        return self.lines, self.sums
+
+
 @pytest.fixture
 def seen(monkeypatch):
     """Configure what the Grid CNN sees; returns the (warp side, size) of each Digit CNN call."""
@@ -24,6 +36,7 @@ def seen(monkeypatch):
 
         monkeypatch.setattr(routes, "_get_grid_cnn", lambda: GridCnn())
         monkeypatch.setattr(routes, "_get_digit_cnn", lambda: None)
+        monkeypatch.setattr(routes, "_get_cage_cnn", lambda: CageCnn(view.size))
 
         def read_digits(reader, warped, size):
             calls.append((warped.shape[0], size))
@@ -46,16 +59,10 @@ def test_a_grid_is_read_once_at_the_size_seen(seen, size):
 
 @pytest.mark.parametrize("size", [6, 9])
 def test_rules_come_from_the_lines_seen_and_decide_what_solves(seen, monkeypatch, size):
-    lines, sums = np.zeros((4, size, size), bool), np.zeros((size, size), int)
-    lines[[0, 2], :, -1] = lines[[1, 3], -1] = True
-
-    class CageCnn:
-        def read(self, image, corners, size_):
-            assert size_ == size
-            return lines, sums
-
-    monkeypatch.setattr(routes, "_get_cage_cnn", lambda: CageCnn())
     seen(GridView(QUAD, size, 0.9, 0.9))
+    cage_cnn = CageCnn(size)
+    lines, sums = cage_cnn.lines, cage_cnn.sums
+    monkeypatch.setattr(routes, "_get_cage_cnn", lambda: cage_cnn)
     assert routes.read_image(IMAGE).rules == CLASSIC
     lines[0, 0, 1] = lines[1, 0, :2] = True
     sums[0, 0] = 5

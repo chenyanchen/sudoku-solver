@@ -524,11 +524,11 @@ class SudokuSolver {
             input.inputMode = 'numeric';
             input.maxLength = 2;
             input.setAttribute('aria-label', t('cageSum', { row: row + 1, col: col + 1 }));
-            input.value = cage.total;
+            input.value = cage.sum;
             input.addEventListener('focus', () => input.select());
             input.addEventListener('input', () => {
                 input.value = input.value.replace(/\D/g, '');
-                input.classList.toggle('edited', Number(input.value) !== cage.total);
+                input.classList.toggle('edited', Number(input.value) !== cage.sum);
                 this.resolveButton.disabled = false;
             });
             input.addEventListener('keydown', (e) => {
@@ -546,8 +546,8 @@ class SudokuSolver {
         if (!this.rules.cages) return this.rules;
         const sums = document.querySelectorAll('#originalGrid .cage-sum');
         const cages = this.rules.cages
-            .map((cage, index) => ({ ...cage, total: Number(sums[index].value) }))
-            .filter((cage) => cage.total);
+            .map((cage, index) => ({ ...cage, sum: Number(sums[index].value) }))
+            .filter((cage) => cage.sum);
         return { ...this.rules, cages };
     }
 
@@ -614,7 +614,7 @@ class SudokuSolver {
         }
         drawCages(container, this.rules.cages, size, (cage) => {
             const sum = document.createElement('span');
-            sum.textContent = cage.total;
+            sum.textContent = cage.sum;
             return sum;
         });
     }
@@ -703,9 +703,9 @@ class SudokuSolver {
             ctx.textAlign = 'left';
             const x = pad + (col + 0.05) * cell, y = top + (row + 0.17) * cell;
             ctx.fillStyle = givens[row][col] ? '#f1f5f9' : '#ffffff';
-            ctx.fillRect(x - 1, y - cell * 0.13, ctx.measureText(cage.total).width + 5, cell * 0.25);
+            ctx.fillRect(x - 1, y - cell * 0.13, ctx.measureText(cage.sum).width + 5, cell * 0.25);
             ctx.fillStyle = '#334155';
-            ctx.fillText(cage.total, x + 2, y);
+            ctx.fillText(cage.sum, x + 2, y);
             ctx.textAlign = 'center';
         }
         ctx.fillStyle = '#64748b';

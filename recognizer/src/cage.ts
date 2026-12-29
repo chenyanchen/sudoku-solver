@@ -92,9 +92,9 @@ export function rulesShown({ size, cages, regions, sums }: CageReading): Rules |
   if (!inCages || !inRegions || (inRegions.length > 1 && inRegions.some((cells) => cells.length !== size))) return null;
   const found: Cage[] = [];
   for (const cells of inCages) {
-    const totals = cells.map((cell) => sums[cell]).filter(Boolean);
-    if (totals.length > 1 || (totals.length === 1 && cells.length > size)) return null;
-    if (totals.length) found.push({ cells: cells.map((cell) => [Math.floor(cell / size), cell % size]), total: totals[0] });
+    const inCage = cells.map((cell) => sums[cell]).filter(Boolean);
+    if (inCage.length > 1 || (inCage.length === 1 && cells.length > size)) return null;
+    if (inCage.length) found.push({ cells: cells.map((cell) => [Math.floor(cell / size), cell % size]), sum: inCage[0] });
   }
   const shown = Array.from({ length: size }, () => new Array<number>(size).fill(0));
   inRegions.forEach((cells, k) => cells.forEach((cell) => { shown[Math.floor(cell / size)][cell % size] = k; }));

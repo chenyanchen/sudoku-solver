@@ -80,7 +80,7 @@ test('the real variants: one solution each, found in as many steps as in Python'
       const givens: Grid = label.givens.map((row: string) => [...row].map(Number));
       const rules: Rules = {
         cages: (label.cages ?? []).map((cage: any) => ({
-          cells: cage.cells.map((i: number) => [Math.floor(i / 9), i % 9]), total: cage.sum,
+          cells: cage.cells.map((i: number) => [Math.floor(i / 9), i % 9]), sum: cage.sum,
         })),
         regions: label.regions?.map((row: string) => [...row].map((v) => Number(v) - 1)),
       };
@@ -88,18 +88,18 @@ test('the real variants: one solution each, found in as many steps as in Python'
       assert.equal(found.length, 1, name);
       assert.equal(nodes, steps[name], name);
       assert.deepEqual(conflicts(found[0], rules), [], name);
-      assert.ok(rules.cages!.every(({ cells, total }) => cells.reduce((sum, [r, c]) => sum + found[0][r][c], 0) === total), name);
+      assert.ok(rules.cages!.every(({ cells, sum }) => cells.reduce((all, [r, c]) => all + found[0][r][c], 0) === sum), name);
     }
   }
 });
 
-test('cages: a digit twice is a conflict, a total out of reach is pointed out', () => {
+test('cages: a digit twice is a conflict, a sum out of reach is pointed out', () => {
   const grid: Grid = Array.from({ length: 6 }, () => Array(6).fill(0));
   grid[0][2] = grid[1][3] = 4;
-  const cages: Rules['cages'] = [{ cells: [[0, 2], [0, 3], [1, 3]], total: 9 }];
+  const cages: Rules['cages'] = [{ cells: [[0, 2], [0, 3], [1, 3]], sum: 9 }];
   assert.deepEqual(conflicts(grid, { cages }), [[0, 2], [1, 3]]);
   assert.deepEqual(conflicts(grid), []);
   grid[0][2] = 1;
-  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 0], [0, 1]], total: 12 }, { cells: [[0, 2], [0, 3]], total: 8 }]), [0, 1]);
-  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 2], [0, 3]], total: 7 }]), []);
+  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 0], [0, 1]], sum: 12 }, { cells: [[0, 2], [0, 3]], sum: 8 }]), [0, 1]);
+  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 2], [0, 3]], sum: 7 }]), []);
 });

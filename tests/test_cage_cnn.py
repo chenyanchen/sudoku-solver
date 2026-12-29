@@ -95,7 +95,7 @@ def test_a_sum_is_read_as_its_tens_and_ones():
 def test_lines_and_sums_make_the_cages_and_regions_they_were_drawn_from(name):
     label = LABELS[name]
     rules = rules_shown(*truth(label, 9))
-    assert {(tuple(9 * r + c for r, c in cage.cells), cage.total) for cage in rules.cages} == {
+    assert {(tuple(9 * r + c for r, c in cage.cells), cage.sum) for cage in rules.cages} == {
         (tuple(sorted(cage["cells"])), cage["sum"]) for cage in label.get("cages", [])}
     if "regions" not in label:
         assert rules.regions is None

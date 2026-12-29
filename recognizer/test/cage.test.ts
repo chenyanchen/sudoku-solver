@@ -27,7 +27,7 @@ test('the lines and sums of the real variants make their rules, and those one so
   for (const [name, { givens, cages, regions }] of Object.entries(labels)) {
     const rules = rulesShown(seen(9, cages, regions?.map((row) => [...row].map(Number)) as Grid | undefined));
     assert.ok(rules && isRules(rules, 9), name);
-    const shown = (rules.cages ?? []).map(({ cells, total }) => ({ sum: total, cells: cells.map(([r, c]) => 9 * r + c) }));
+    const shown = (rules.cages ?? []).map(({ cells, sum }) => ({ sum, cells: cells.map(([r, c]) => 9 * r + c) }));
     const sorted = (list: { sum: number; cells: number[] }[]) =>
       list.map(({ sum, cells }) => ({ sum, cells: [...cells].sort((a, b) => a - b) })).sort((a, b) => a.cells[0] - b.cells[0]);
     assert.deepEqual(shown, sorted(cages ?? []), name);
@@ -57,12 +57,12 @@ test('lines and sums that do not fit together make no rules', () => {
 
 test('a sum that no digits reach is pointed out; rules from outside are checked', () => {
   const blank = Array.from({ length: 9 }, () => Array<number>(9).fill(0));
-  const cage = { cells: [[0, 0], [0, 1]] as [number, number][], total: 18 };
+  const cage = { cells: [[0, 0], [0, 1]] as [number, number][], sum: 18 };
   assert.deepEqual(answer(blank, { cages: [cage] }), {
     success: false, original: blank, solved: null, status: 'unsolvable', conflicts: [], doubtful: [0],
   });
   assert.ok(isRules({ cages: [cage] }, 9) && isRules({}, 9) && isRules({ regions: boxesOf(6) }, 6));
-  for (const wrong of [null, { cages: [cage, cage] }, { cages: [{ ...cage, total: 46 }] }, { cages: [{ ...cage, cells: [[0, 9]] }] },
+  for (const wrong of [null, { cages: [cage, cage] }, { cages: [{ ...cage, sum: 46 }] }, { cages: [{ ...cage, cells: [[0, 9]] }] },
     { cages: [{ ...cage, cells: [] }] }, { regions: boxesOf(6) }, { regions: blank }]) {
     assert.ok(!isRules(wrong, 9), JSON.stringify(wrong));
   }

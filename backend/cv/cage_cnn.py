@@ -71,14 +71,14 @@ def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
         return None
     found = []
     for cells in cages:
-        totals = [int(sums[cell]) for cell in cells if sums[cell]]
-        if len(totals) > 1 or totals and len(cells) > size:
+        shown = [int(sums[cell]) for cell in cells if sums[cell]]
+        if len(shown) > 1 or shown and len(cells) > size:
             return None
-        if totals:
-            found.append(Cage(tuple(cells), totals[0]))
+        if shown:
+            found.append(Cage(tuple(cells), shown[0]))
     region_of = [[0] * size for _ in range(size)]
     for k, cells in enumerate(regions):
         for r, c in cells:
             region_of[r][c] = k
-    shown = tuple(map(tuple, region_of))
-    return Rules(tuple(found), None if len(regions) == 1 or shown == CLASSIC.region_of(size) else shown)
+    regions_shown = tuple(map(tuple, region_of))
+    return Rules(tuple(found), None if len(regions) == 1 or regions_shown == CLASSIC.region_of(size) else regions_shown)

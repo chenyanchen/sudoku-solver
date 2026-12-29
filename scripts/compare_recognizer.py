@@ -32,7 +32,7 @@ def comparable(rules: Rules | None) -> dict | None:
     """Rules as the browser's recognizer writes them; None: lines and sums that do not fit together."""
     if rules is None:
         return None
-    cages = [{"cells": [list(cell) for cell in cage.cells], "total": cage.total} for cage in rules.cages]
+    cages = [{"cells": [list(cell) for cell in cage.cells], "sum": cage.sum} for cage in rules.cages]
     return ({"cages": cages} if cages else {}) | ({"regions": [list(row) for row in rules.regions]} if rules.regions else {})
 
 

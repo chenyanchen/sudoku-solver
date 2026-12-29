@@ -306,7 +306,7 @@ test('cages and regions: solved with, refused if malformed, kept with a correcti
   const post = (path: string, body: unknown) => worker.fetch(new Request(`https://api.test/api/v1/${path}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }), env);
-  const cages = [{ cells: [[0, 0], [0, 1]], total: 18 }];
+  const cages = [{ cells: [[0, 0], [0, 1]], sum: 18 }];
   const impossible = await (await post('sudoku:solve', { grid: { cells: EMPTY_GRID }, rules: { cages } })).json() as Record<string, unknown>;
   assert.deepEqual([impossible.status, impossible.doubtful], ['unsolvable', [0]]);
   assert.equal((await post('sudoku:solve', { grid: { cells: EMPTY_GRID }, rules: { cages: [...cages, ...cages] } })).status, 422);

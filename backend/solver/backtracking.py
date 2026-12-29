@@ -19,10 +19,10 @@ UNIQUE, AMBIGUOUS, UNSOLVABLE = "unique", "ambiguous", "unsolvable"
 
 @dataclass(frozen=True)
 class Cage:
-    """Cells of a killer that hold different digits adding up to `total`."""
+    """Cells of a killer that hold different digits adding up to `sum`."""
 
     cells: tuple[tuple[int, int], ...]
-    total: int
+    sum: int
 
 
 @dataclass(frozen=True)
@@ -86,11 +86,11 @@ def conflicts(grid: Grid, rules: Rules = CLASSIC) -> list[tuple[int, int]]:
 
 
 def doubtful_cages(grid: Grid, cages: tuple[Cage, ...]) -> list[int]:
-    """Cages whose total no digits reach beside their givens: a misread total, or a given to check."""
+    """Cages whose sum no digits reach beside their givens: a misread sum, or a given to check."""
     size, doubtful = len(grid), []
     for k, cage in enumerate(cages):
         given = sum({1 << grid[r][c] for r, c in cage.cells if grid[r][c]})
-        if not any(option & given == given for option in cage_options(size, len(cage.cells), cage.total)):
+        if not any(option & given == given for option in cage_options(size, len(cage.cells), cage.sum)):
             doubtful.append(k)
     return doubtful
 
@@ -171,7 +171,7 @@ def _search(grid: Grid, limit: int, max_nodes: int, rules: Rules = CLASSIC) -> t
     # Cells in no cage share the last one, which takes any digits.
     cage_of = {cell: k for k, cage in enumerate(rules.cages) for cell in cage.cells}
     free = len(rules.cages)
-    options = [cage_options(size, len(cage.cells), cage.total) for cage in rules.cages]
+    options = [cage_options(size, len(cage.cells), cage.sum) for cage in rules.cages]
     in_cage = [0] * (free + 1)  # digits in each cage
     reachable: list[dict[int, int]] = [{} for _ in options]  # by the digits in it, those that can join them
     empties: list[tuple[int, int, int, int]] = []
@@ -194,7 +194,7 @@ def _search(grid: Grid, limit: int, max_nodes: int, rules: Rules = CLASSIC) -> t
         return [], False, 0
 
     def joining(k: int) -> int:
-        """The digits that can join those in cage k on the way to its total."""
+        """The digits that can join those in cage k on the way to its sum."""
         inside = in_cage[k]
         mask = reachable[k].get(inside)
         if mask is None:
@@ -303,7 +303,7 @@ def is_rules(rules: Rules, size: int) -> bool:
     cells = [cell for cage in rules.cages for cell in cage.cells]
     return (
         len(set(cells)) == len(cells) and all(0 <= r < size and 0 <= c < size for r, c in cells)
-        and all(1 <= len(cage.cells) <= size and 1 <= cage.total <= size * (size + 1) // 2 for cage in rules.cages)
+        and all(1 <= len(cage.cells) <= size and 1 <= cage.sum <= size * (size + 1) // 2 for cage in rules.cages)
         and (rules.regions is None or [len(row) for row in rules.regions] == [size] * size
              and sorted(k for row in rules.regions for k in row) == sorted(list(range(size)) * size))
     )

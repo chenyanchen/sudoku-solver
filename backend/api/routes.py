@@ -176,7 +176,7 @@ def solve_sudoku(request: SolveRequest):
         raise HTTPException(422, "Not a 6x6, 9x9 or 16x16 grid.")
     rules = CLASSIC
     if request.rules:
-        cages = tuple(Cage(tuple(cage.cells), cage.total) for cage in request.rules.cages)
+        cages = tuple(Cage(tuple(cage.cells), cage.sum) for cage in request.rules.cages)
         rules = Rules(cages, request.rules.regions and tuple(map(tuple, request.rules.regions)))
         if not is_rules(rules, len(grid)):
             raise HTTPException(422, "Invalid cages or regions")
@@ -272,7 +272,7 @@ def recognize_sudoku(
         digit_cnn_version=result.metadata["model_version"],
         digits_latency_ms=sum(result.timing.values()),
         rules=reading.rules and RulesModel(
-            cages=[CageModel(cells=list(cage.cells), total=cage.total) for cage in reading.rules.cages],
+            cages=[CageModel(cells=list(cage.cells), sum=cage.sum) for cage in reading.rules.cages],
             regions=reading.rules.regions and [list(row) for row in reading.rules.regions],
         ),
         status=reading.status,

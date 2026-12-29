@@ -32,7 +32,7 @@ class CageModel(BaseModel):
     """A killer's cage: different digits that add up to a sum."""
 
     cells: list[tuple[int, int]] = Field(description="The [row, col] of its cells")
-    total: int = Field(description="The sum of its digits")
+    sum: int = Field(description="The sum of its digits")
 
 
 class RulesModel(BaseModel):

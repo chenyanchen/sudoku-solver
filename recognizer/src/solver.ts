@@ -10,10 +10,10 @@ const BOXES: Record<number, readonly [rows: number, cols: number]> = { 6: [2, 3]
 /** Is a grid of this size read and solved? */
 export const isSize = (size: number): boolean => size in BOXES;
 
-/** Cells of a killer that hold different digits adding up to `total`. */
+/** Cells of a killer that hold different digits adding up to `sum`. */
 export interface Cage {
   cells: [row: number, col: number][];
-  total: number;
+  sum: number;
 }
 
 /** What a puzzle's rules add to rows and columns: a killer's cages, a jigsaw's regions. */
@@ -78,11 +78,11 @@ export function conflicts(grid: Grid, rules = CLASSIC): [number, number][] {
     (value && !isValidPlacement(grid, r, c, value, rules) ? [[r, c]] : [])));
 }
 
-/** Cages whose total no digits reach beside their givens: a misread total, or a given to check. */
+/** Cages whose sum no digits reach beside their givens: a misread sum, or a given to check. */
 export function doubtfulCages(grid: Grid, cages: Cage[]): number[] {
-  return cages.flatMap(({ cells, total }, k) => {
+  return cages.flatMap(({ cells, sum }, k) => {
     const given = cells.reduce((mask, [r, c]) => (grid[r][c] ? mask | (1 << grid[r][c]) : mask), 0);
-    return cageOptions(grid.length, cells.length, total).some((option) => (option & given) === given) ? [] : [k];
+    return cageOptions(grid.length, cells.length, sum).some((option) => (option & given) === given) ? [] : [k];
   });
 }
 
@@ -127,7 +127,7 @@ export interface Answer {
   original: Grid;
   solved: Grid | null;
   status: Status;
-  /** When unsolvable: givens that repeat, and cages (by their place in `rules.cages`) whose totals no digits reach. */
+  /** When unsolvable: givens that repeat, and cages (by their place in `rules.cages`) whose sums no digits reach. */
   conflicts?: [number, number][];
   doubtful?: number[];
   /** When ambiguous: the cells that differ between solutions, null if that could not be settled in time. */
@@ -156,7 +156,7 @@ export function isRules(value: unknown, size: number): value is Rules {
   const { cages = [], regions = null } = value as Rules;
   const within = (n: unknown, from: number, to: number) => Number.isInteger(n) && (n as number) >= from && (n as number) <= to;
   if (!Array.isArray(cages) || !cages.every((cage) => Array.isArray(cage?.cells) && within(cage.cells.length, 1, size)
-    && within(cage.total, 1, (size * (size + 1)) / 2)
+    && within(cage.sum, 1, (size * (size + 1)) / 2)
     && cage.cells.every((cell: unknown) => Array.isArray(cell) && cell.length === 2 && cell.every((n) => within(n, 0, size - 1))))) return false;
   const inCages = cages.flatMap((cage) => cage.cells.map(([r, c]) => r * size + c));
   if (new Set(inCages).size !== inCages.length) return false;
@@ -187,7 +187,7 @@ export function search(grid: Grid, limit: number, maxNodes: number, { cages = []
   const free = cages.length;
   const cageOf = grid.map((row) => row.map(() => free));
   cages.forEach((cage, k) => cage.cells.forEach(([r, c]) => { cageOf[r][c] = k; }));
-  const options = cages.map((cage) => cageOptions(size, cage.cells.length, cage.total));
+  const options = cages.map((cage) => cageOptions(size, cage.cells.length, cage.sum));
   const inCage = new Int32Array(free + 1); // digits in each cage
   const reachable = cages.map(() => new Map<number, number>()); // by the digits in it, those that can join them
   const empties: [number, number, number, number][] = [];
@@ -215,7 +215,7 @@ export function search(grid: Grid, limit: number, maxNodes: number, { cages = []
   const found: Grid[] = [];
   let nodes = 0;
 
-  /** The digits that can join those in cage k on the way to its total. */
+  /** The digits that can join those in cage k on the way to its sum. */
   function joining(k: number): number {
     const inside = inCage[k];
     let mask = reachable[k].get(inside);
