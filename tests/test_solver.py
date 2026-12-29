@@ -1,6 +1,14 @@
 """Tests for Sudoku solver."""
 
-from backend.solver.backtracking import UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_valid_grid, solve, solve_givens
+import json
+import random
+from pathlib import Path
+
+from backend.solver.backtracking import (
+    CLASSIC, UNIQUE, UNSOLVABLE, Cage, Rules, SudokuSolver, conflicts, doubtful_cages, is_valid_grid, solve, solve_givens,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestSudokuSolver:
@@ -270,3 +278,93 @@ def test_the_solver_says_what_it_thinks_of_givens_and_leaves_them():
     assert solve_givens(clash).status == UNSOLVABLE
     assert (0, 0) in conflicts(clash) and (0, 3) in conflicts(clash)
     assert conflicts(PUZZLE_16) == []
+
+
+# Killer and jigsaw: rules beside the givens.
+JIGSAW_6 = ((0, 0, 0, 1, 1, 1), (0, 0, 2, 2, 1, 1), (0, 2, 2, 2, 2, 1), (3, 3, 3, 4, 4, 4), (3, 3, 5, 5, 4, 4), (3, 5, 5, 5, 5, 4))
+
+
+def keeps(rules: Rules, solution) -> bool:
+    size = len(solution)
+    whole = set(range(1, size + 1))
+    regions = rules.region_of(size)
+    cells = [(r, c) for r in range(size) for c in range(size)]
+    return (
+        all(set(row) == whole for row in solution) and all(set(col) == whole for col in zip(*solution))
+        and all({solution[r][c] for r, c in cells if regions[r][c] == k} == whole for k in range(size))
+        and all(len({solution[r][c] for r, c in cage.cells}) == len(cage.cells)
+                and sum(solution[r][c] for r, c in cage.cells) == cage.total for cage in rules.cages)
+    )
+
+
+def cages_of(solution, rng: random.Random) -> tuple[Cage, ...]:
+    """Dominoes and single cells over the whole grid, with the totals of `solution`."""
+    size, left, cages = len(solution), {(r, c) for r in range(len(solution)) for c in range(len(solution))}, []
+    for r in range(size):
+        for c in range(size):
+            if (r, c) not in left:
+                continue
+            near = [p for p in ((r, c + 1), (r + 1, c)) if p in left]
+            cells = [(r, c)] + ([rng.choice(near)] if near and rng.random() < 0.8 else [])
+            left -= set(cells)
+            cages.append(Cage(tuple(cells), sum(solution[a][b] for a, b in cells)))
+    return tuple(cages)
+
+
+def test_killers_are_solved_by_their_cages_alone():
+    rng = random.Random(5)
+    for _ in range(20):
+        rules = Rules(cages_of(SOLUTION_6, rng))
+        found, count = SudokuSolver(rules=rules).solve_unique([[0] * 6 for _ in range(6)])
+        if count == 1:
+            assert found == SOLUTION_6
+        assert keeps(rules, SudokuSolver(rules=rules).solve([[0] * 6 for _ in range(6)]))
+
+
+def test_the_real_variants_have_one_solution_each():
+    for name in ("labels", "dev_labels"):
+        for key, label in json.loads((REPO_ROOT / "data" / "variants" / f"{name}.json").read_text()).items():
+            rules = Rules(
+                tuple(Cage(tuple(divmod(i, 9) for i in cage["cells"]), cage["sum"]) for cage in label.get("cages", [])),
+                tuple(tuple(int(v) - 1 for v in row) for row in label["regions"]) if "regions" in label else None,
+            )
+            givens = [[int(v) for v in row] for row in label["givens"]]
+            solved = solve_givens(givens, rules)
+            assert solved.status == UNIQUE and keeps(rules, solved.solution), key
+            assert conflicts(givens, rules) == [] and doubtful_cages(givens, rules.cages) == [], key
+
+
+def test_a_jigsaw_has_its_own_regions():
+    rules = Rules(regions=JIGSAW_6)
+    solution = solve([[0] * 6 for _ in range(6)], rules)
+    assert keeps(rules, solution) and not keeps(CLASSIC, solution)
+    grid = [[0] * 6 for _ in range(6)]
+    grid[1][2] = grid[2][4] = 5  # one region, but two boxes
+    assert conflicts(grid, rules) == [(1, 2), (2, 4)] and conflicts(grid) == []
+
+
+def test_a_digit_twice_in_a_cage_is_a_conflict():
+    rules = Rules((Cage(((0, 2), (0, 3), (1, 3)), 9),))
+    grid = [[0] * 6 for _ in range(6)]
+    grid[0][2] = grid[1][3] = 4
+    assert conflicts(grid, rules) == [(0, 2), (1, 3)] and conflicts(grid) == []
+
+
+def test_a_total_that_no_digits_reach_is_pointed_out_and_left_as_it_is():
+    cages = (Cage(((0, 0), (0, 1)), 12), Cage(((0, 2), (0, 3)), 11), Cage(((5, 0), (5, 1)), 7))
+    grid = [[0] * 6 for _ in range(6)]
+    grid[5][0] = 6
+    assert doubtful_cages(grid, cages) == [0]  # 5 + 6 = 11 at most
+    grid[5][0] = 0
+    grid[0][2] = 1
+    assert doubtful_cages(grid, cages) == [0, 1]
+    assert solve_givens(grid, Rules(cages)).status == UNSOLVABLE
+    assert cages[0].total == 12
+
+
+def test_undetermined_cells_of_a_killer():
+    rules = Rules(tuple(Cage((cell,), SOLUTION_6[cell[0]][cell[1]]) for cell in (
+        (r, c) for r in range(6) for c in range(6) if (r, c) not in ((0, 0), (0, 1), (4, 0), (4, 1)))))
+    solver = SudokuSolver(rules=rules)
+    empty = [[0] * 6 for _ in range(6)]
+    assert solver.count_solutions(empty) == 1 and solver.undetermined_cells(empty, SOLUTION_6) == []
