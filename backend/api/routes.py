@@ -25,7 +25,7 @@ from ..models.schemas import (
 )
 from ..cv.digit_cnn import DigitCnn
 from ..cv.digits import DigitReading, read_digits
-from ..solver.backtracking import AMBIGUOUS, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
+from ..solver.backtracking import AMBIGUOUS, SIZES, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
 
 router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
@@ -101,7 +101,7 @@ def fit_for_reading(image: np.ndarray) -> np.ndarray:
 
 
 def read_image(image: np.ndarray) -> GridReading | None:
-    """Find the grid with the Grid CNN and read its givens; None if it sees no 9x9 or 16x16 grid.
+    """Find the grid with the Grid CNN and read its givens; None if it sees no grid of one of SIZES.
 
     Where the grid is, which way up and how large come from the image alone.
     Whether the givens have a solution is asked afterwards, by whoever solves them.
@@ -109,7 +109,7 @@ def read_image(image: np.ndarray) -> GridReading | None:
     grid_cnn = _get_grid_cnn()
     image = fit_for_reading(image)
     view = grid_cnn.find(image) if grid_cnn else None
-    if view is None or view.size not in (9, 16):
+    if view is None or view.size not in SIZES:
         return None
     warped = warp_grid(image, view.corners, CELL_PX * view.size)
     return GridReading(read_digits(_get_digit_cnn(), warped, view.size), warped)
@@ -144,12 +144,12 @@ def solve_sudoku(request: SolveRequest):
             "cells": [[row1], [row2], ...]
         }
     }
-    Where each row is a list of 9 integers (0 for empty), or of 16 for a
-    16x16 puzzle (10-16 for the letters A-G).
+    Where each row is a list of 9 integers (0 for empty), of 6 for a 6x6
+    puzzle, or of 16 for a 16x16 one (10-16 for the letters A-G).
     """
     grid = request.grid.cells
     if not is_grid(grid):
-        raise HTTPException(422, "Not a 9x9 or 16x16 grid.")
+        raise HTTPException(422, "Not a 6x6, 9x9 or 16x16 grid.")
     repeated = conflicts(grid)
     if repeated:
         return SolveResponse(

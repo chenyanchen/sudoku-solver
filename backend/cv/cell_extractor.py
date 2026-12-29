@@ -3,7 +3,7 @@
 import cv2
 import numpy as np
 
-CELL_PX = 50  # warped grids are CELL_PX per cell: 450x450 for 9x9, 800x800 for 16x16
+CELL_PX = 50  # warped grids are CELL_PX per cell: 300x300 for 6x6, 450x450 for 9x9, 800x800 for 16x16
 MARGIN = 1  # pixels trimmed from each side of a cell, most of a grid line
 
 

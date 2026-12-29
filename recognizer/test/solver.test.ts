@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { conflicts, isValidPlacement, search, solve, solveUnique, statusOf, undeterminedCells, type Grid } from '../src/solver.ts';
+import { conflicts, isGrid, isValidPlacement, search, solve, solveUnique, statusOf, undeterminedCells, type Grid } from '../src/solver.ts';
 
 // The puzzles and cases of tests/test_solver.py.
 const PUZZLE: Grid = [
@@ -53,6 +53,15 @@ test('16x16 boxes are 4x4', () => {
   assert.ok(full.every((row, r) => row.every((value, c) => isValidPlacement(full, r, c, value))));
   const holes = full.map((row, r) => row.map((value, c) => ((r * 7 + c * 3) % 5 === 0 ? 0 : value)));
   assert.deepEqual(solve(holes), full);
+});
+
+test('6x6 boxes are two rows by three columns', () => {
+  const puzzle: Grid = [[1, 5, 0, 0, 0, 3], [0, 3, 0, 0, 2, 0], [0, 6, 0, 0, 1, 0], [3, 0, 0, 0, 0, 0], [0, 0, 5, 0, 0, 1], [0, 0, 3, 2, 0, 0]];
+  const solution: Grid = [[1, 5, 2, 4, 6, 3], [4, 3, 6, 1, 2, 5], [5, 6, 4, 3, 1, 2], [3, 2, 1, 5, 4, 6], [2, 4, 5, 6, 3, 1], [6, 1, 3, 2, 5, 4]];
+  assert.ok(isGrid(puzzle));
+  assert.deepEqual(solveUnique(puzzle), { solution, count: 1 });
+  assert.deepEqual(conflicts(replaced(puzzle, 1, 0, 5)), [[0, 1], [1, 0]]); // a box, neither row nor column
+  assert.ok(!isGrid(replaced(puzzle, 5, 5, 7)));
 });
 
 test('an exhausted budget is not a unique solution', () => {

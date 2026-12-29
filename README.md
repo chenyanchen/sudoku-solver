@@ -6,7 +6,7 @@ A universal Sudoku solver — from web uploads to real-time screen overlays, wit
 
 ## How it works
 
-A Grid CNN finds the grid's corners, which way up it is and its size → warp it flat → a Digit CNN reads the cells → solve the givens as read (backtracking). 9×9 and 16×16 grids.
+A Grid CNN finds the grid's corners, which way up it is and its size → warp it flat → a Digit CNN reads the cells → solve the givens as read (backtracking). 6×6, 9×9 and 16×16 grids.
 
 - **Site**: static pages on GitHub Pages. The image is read **in the browser** (`recognizer/`: TypeScript, OpenCV Wasm and ONNX Runtime Web, a port of the Python pipeline).
 - **API**: afterwards a Cloudflare Worker (`worker/`) keeps the reading in D1 and the image in R2 (no IP address, no file name), as training data and for the public solve rate; a daily job moves the images to a private Hugging Face dataset. After each deploy, every upload is read again with the deployed release.

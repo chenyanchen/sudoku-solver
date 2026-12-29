@@ -7,7 +7,7 @@
                 </figure>
 
                 <h2>1. Find the grid</h2>
-                <p>A small neural network, trained on our own reviewed images, looks at the photo and answers three questions: where the grid’s four corners are, which of them is the top left for somebody reading the digits, and how many cells the grid has on a side, if there is a grid at all. So a photo taken sideways or upside down is simply read the right way up, and a 16×16 puzzle is recognized as one.</p>
+                <p>A small neural network, trained on our own reviewed images, looks at the photo and answers three questions: where the grid’s four corners are, which of them is the top left for somebody reading the digits, and how many cells the grid has on a side, if there is a grid at all. So a photo taken sideways or upside down is simply read the right way up, and a 6×6 or 16×16 puzzle is recognized as one.</p>
                 <p>It looks twice. The first look, at the whole image, finds roughly where the grid is; the second, at a crop around it, places the corners precisely. For each corner the network draws a heatmap rather than naming coordinates, which turned out to be far more precise.</p>
                 <p>Which way is up is put to a vote among all positions in the image. Each looks only at the digit near it, and the clearer it sees whether that digit is upright, the more its vote counts. An earlier version squeezed the whole image into a short list of numbers before deciding. Thin strokes were lost on the way, and it turned even images it had been trained on the wrong way.</p>
                 <p>Until recently the first try was classic computer vision: find the largest four-sided outline and check it for evenly spaced lines. That works on clean pages, but glare, a missing border, a decorative frame or a window over the grid each needed a rule of its own. Once we had enough real photos to learn from, the network read more of them right, and the rules could go.</p>
@@ -22,7 +22,7 @@
                 </figure>
 
                 <h2>3. Read the digits</h2>
-                <p>Every cell is cut out and resized to 48×48 pixels, and a second convolutional network decides whether it is blank or which digit is printed in it. The same network reads 9×9 and 16×16 grids, including the letters A–G of the latter. It is tiny, with 63,000 parameters, and runs in your browser: together with finding the grid it usually takes less than 0.2 seconds on a laptop.</p>
+                <p>Every cell is cut out and resized to 48×48 pixels, and a second convolutional network decides whether it is blank or which digit is printed in it. The same network reads 6×6, 9×9 and 16×16 grids, including the letters A–G of the last. It is tiny, with 63,000 parameters, and runs in your browser: together with finding the grid it usually takes less than 0.2 seconds on a laptop.</p>
                 <p>The network does not look at a cell in isolation; it also takes in the rest of the grid. A very small 3 is a player’s pencil mark in a grid of large digits, and part of the puzzle in a grid where all digits are that small.</p>
                 <p>It was trained on our own labeled screenshots and photos, and learned the letters from synthetic 16×16 grids. Training makes things hard on purpose: corners are moved, images dimmed and blurred, windows cover parts of digits, and ornaments like shells lie in blank cells. Where so little of a digit is left that a person could not read it either, the cell is left out, so that the network does not learn to guess.</p>
 

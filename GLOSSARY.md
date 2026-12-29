@@ -12,6 +12,10 @@ _Avoid_: board, table
 The number of cells along one side of a **grid**: 9 for a 9×9.
 _Avoid_: size for a length in pixels (that is a side)
 
+**Box**:
+One of the equal rectangles the thicker lines divide a **grid** into: 3×3 cells in a 9×9, 4×4 in a 16×16, two rows of three in a 6×6.
+_Avoid_: block, region, subgrid
+
 **Digit**:
 The value a cell can hold, from 1 to the **size** of its **grid**. In a 16×16, 10 to 16 may be printed as the letters A to G and are digits all the same.
 _Avoid_: number, symbol, letter
@@ -64,7 +68,7 @@ The model that finds the **grid** in an image: its **corners** in **reading orde
 _Avoid_: detector, Corner CNN (corners are only a part of what it finds)
 
 **Digit CNN**:
-The model that reads the cells of a **grid** found by the **Grid CNN**: a **digit** or a **blank** for each. One model reads both 9×9 and 16×16 grids.
+The model that reads the cells of a **grid** found by the **Grid CNN**: a **digit** or a **blank** for each. One model reads 6×6, 9×9 and 16×16 grids.
 _Avoid_: OCR, OCR model, CNN (both models are CNNs)
 
 **Corners**:

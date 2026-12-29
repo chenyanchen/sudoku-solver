@@ -35,7 +35,7 @@ def seen(monkeypatch):
     return configure
 
 
-@pytest.mark.parametrize("size", [9, 16])
+@pytest.mark.parametrize("size", [6, 9, 16])
 def test_a_grid_is_read_once_at_the_size_seen(seen, size):
     calls = seen(GridView(QUAD, size, 0.9, 0.9))
     reading = routes.read_image(IMAGE)
@@ -43,8 +43,8 @@ def test_a_grid_is_read_once_at_the_size_seen(seen, size):
     assert reading.digits.grid[0][:2] == [5, 5]  # unsolvable, and not the recognizer's business
 
 
-@pytest.mark.parametrize("view", [None, GridView(QUAD, 0, 0.9, 0.9), GridView(QUAD, 6, 0.9, 0.9)])
-def test_nothing_is_read_where_no_9x9_or_16x16_grid_is_seen(seen, view):
+@pytest.mark.parametrize("view", [None, GridView(QUAD, 0, 0.9, 0.9)])
+def test_nothing_is_read_where_no_grid_is_seen(seen, view):
     calls = seen(view)
     assert routes.read_image(IMAGE) is None
     assert calls == []

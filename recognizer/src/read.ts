@@ -4,6 +4,7 @@ import { opencv, scopedAsync, warpGrid, type Mat, type Quad } from './cv.ts';
 import { findGrid } from './grid.ts';
 import type { Models } from './model.ts';
 import { CELL_PX, readDigits, type DigitReading } from './digits.ts';
+import { isSize } from './solver.ts';
 
 export interface GridReading {
   digits: DigitReading;
@@ -13,8 +14,8 @@ export interface GridReading {
 
 export const MAX_READ_SIDE = 2560;
 
-/** The reading of a BGR image; null if the Grid CNN sees no 9x9 or 16x16
- * grid. Whether the givens have a solution is asked afterwards (solver.ts). */
+/** The reading of a BGR image; null if the Grid CNN sees no grid of a
+ * size that is read. Whether the givens have a solution is asked afterwards (solver.ts). */
 export async function readImage(models: Models, image: Mat): Promise<GridReading | null> {
   const cv = opencv();
   return scopedAsync(async (s) => {
@@ -25,7 +26,7 @@ export async function readImage(models: Models, image: Mat): Promise<GridReading
       cv.resize(image, fitted, new cv.Size(0, 0), scale, scale, cv.INTER_AREA);
     }
     const view = await findGrid(models.grid, fitted);
-    if (!view || (view.size !== 9 && view.size !== 16)) return null;
+    if (!view || !isSize(view.size)) return null;
     const { corners, size } = view;
     const warped = s.own(warpGrid(fitted, corners, CELL_PX * size));
     const digits = await readDigits(models.digit, warped, size);

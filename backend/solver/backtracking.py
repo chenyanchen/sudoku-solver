@@ -1,22 +1,18 @@
 """Sudoku solver: bitmask backtracking with the MRV heuristic.
 
-Grids are 9x9 (values 1-9) or 16x16 (values 1-16, shown as 1-9 and A-G);
-0 is an empty cell. The box side is the square root of the grid size.
+Grids are 6x6, 9x9 or 16x16 (values 1-16, shown as 1-9 and A-G); 0 is an empty
+cell.
 """
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 
 Grid = list[list[int]]
 
-SIZES = (9, 16)
+BOXES = {6: (2, 3), 9: (3, 3), 16: (4, 4)}  # rows and columns of a box, by the size of the grid
+SIZES = tuple(BOXES)
 UNIQUE, AMBIGUOUS, UNSOLVABLE = "unique", "ambiguous", "unsolvable"
-
-
-def box_side(size: int) -> int:
-    return math.isqrt(size)
 
 
 @dataclass
@@ -122,14 +118,14 @@ class _BudgetExhausted(Exception):
 def _search(grid: Grid, limit: int, max_nodes: int) -> tuple[list[Grid], bool, int]:
     """Find up to `limit` solutions. Returns (solutions, budget_exhausted, nodes)."""
     size = len(grid)
-    box = box_side(size)
+    box_rows, box_cols = BOXES[size]  # as many boxes side by side as a box has rows
     all_values = ((1 << size) - 1) << 1  # bits 1..size
     rows, cols, boxes = [0] * size, [0] * size, [0] * size
     empties: list[tuple[int, int, int]] = []
     cells = [list(row) for row in grid]
     for r in range(size):
         for c in range(size):
-            b = (r // box) * box + c // box
+            b = (r // box_rows) * box_rows + c // box_cols
             value = cells[r][c]
             if value == 0:
                 empties.append((r, c, b))
@@ -223,13 +219,13 @@ def solve(grid: Grid) -> Grid | None:
 
 
 def is_grid(grid: Grid) -> bool:
-    """Check that this is a 9x9 or 16x16 grid of 0..size."""
+    """Check that this is a grid of one of SIZES holding 0..size."""
     n = len(grid)
     return n in SIZES and all(len(row) == n and all(0 <= cell <= n for cell in row) for row in grid)
 
 
 def is_valid_grid(grid: Grid) -> bool:
-    """Check that a 9x9 or 16x16 grid of 0..size has no duplicate givens."""
+    """Check that this is such a grid without duplicate givens."""
     return is_grid(grid) and not conflicts(grid)
 
 
@@ -250,11 +246,11 @@ def is_valid_placement(grid: Grid, row: int, col: int, val: int) -> bool:
         if r != row and grid[r][col] == val:
             return False
 
-    box = box_side(n)
-    box_row = (row // box) * box
-    box_col = (col // box) * box
-    for r in range(box_row, box_row + box):
-        for c in range(box_col, box_col + box):
+    box_rows, box_cols = BOXES[n]
+    box_row = (row // box_rows) * box_rows
+    box_col = (col // box_cols) * box_cols
+    for r in range(box_row, box_row + box_rows):
+        for c in range(box_col, box_col + box_cols):
             if (r != row or c != col) and grid[r][c] == val:
                 return False
 
