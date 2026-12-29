@@ -6,8 +6,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from backend.cv.cage_cnn import warp_with_margin
+from backend.cv.cage_cnn import rules_shown, warp_with_margin
 from backend.cv.cage_cnn_arch import MARGIN, MAX_SUM, PX
+from backend.solver.backtracking import CLASSIC
 from scripts.eval_cage_cnn import truth
 
 VARIANTS = Path(__file__).resolve().parents[1] / "data" / "variants"
@@ -65,3 +66,35 @@ def test_training_and_scoring_agree_on_the_lines():
         scored = truth(None, n)[0].astype(np.float32)
         scored[[0, 2], :, -1] = scored[[1, 3], -1] = 0
         assert np.array_equal(learned, scored)
+
+
+@pytest.mark.parametrize("name", LABELS)
+def test_lines_and_sums_make_the_cages_and_regions_they_were_drawn_from(name):
+    label = LABELS[name]
+    rules = rules_shown(*truth(label, 9))
+    assert {(tuple(9 * r + c for r, c in cage.cells), cage.total) for cage in rules.cages} == {
+        (tuple(sorted(cage["cells"])), cage["sum"]) for cage in label.get("cages", [])}
+    if "regions" not in label:
+        assert rules.regions is None
+    else:  # the same areas, whatever their numbers
+        pairs = {(a, b) for ours, theirs in zip(rules.regions, label["regions"]) for a, b in zip(ours, theirs)}
+        assert len(pairs) == 9
+
+
+@pytest.mark.parametrize("size", [6, 9])
+def test_a_classic_grid_shows_no_rules(size):
+    assert rules_shown(*truth(None, size)) == CLASSIC
+
+
+def test_lines_and_sums_that_do_not_fit_together_are_no_rules():
+    label = LABELS["7511c558"]
+    lines, sums = truth(label, 9)
+    two = sums.copy()
+    two[8, 8] = 5  # that cage has its sum in (7, 8)
+    assert rules_shown(lines, two) is None
+    stray = lines.copy()
+    stray[0, 7, 1] = True  # a line that ends inside a cage of four
+    assert rules_shown(stray, sums) is None
+    open_region = lines.copy()
+    open_region[2, 0, 2] = False  # two boxes that run together
+    assert rules_shown(open_region, sums) is None

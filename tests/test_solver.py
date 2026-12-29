@@ -5,7 +5,7 @@ import random
 from pathlib import Path
 
 from backend.solver.backtracking import (
-    CLASSIC, UNIQUE, UNSOLVABLE, Cage, Rules, SudokuSolver, conflicts, doubtful_cages, is_valid_grid, solve, solve_givens,
+    CLASSIC, UNIQUE, UNSOLVABLE, Cage, Rules, SudokuSolver, _search, conflicts, doubtful_cages, is_valid_grid, solve, solve_givens,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -322,6 +322,7 @@ def test_killers_are_solved_by_their_cages_alone():
 
 
 def test_the_real_variants_have_one_solution_each():
+    steps = json.loads((REPO_ROOT / "tests" / "fixtures" / "variant_steps.json").read_text())
     for name in ("labels", "dev_labels"):
         for key, label in json.loads((REPO_ROOT / "data" / "variants" / f"{name}.json").read_text()).items():
             rules = Rules(
@@ -331,6 +332,7 @@ def test_the_real_variants_have_one_solution_each():
             givens = [[int(v) for v in row] for row in label["givens"]]
             solved = solve_givens(givens, rules)
             assert solved.status == UNIQUE and keeps(rules, solved.solution), key
+            assert _search(givens, 2, 100_000, rules)[2] == steps[key], "recognizer/test/solver.test.ts expects as many"
             assert conflicts(givens, rules) == [] and doubtful_cages(givens, rules.cages) == [], key
 
 

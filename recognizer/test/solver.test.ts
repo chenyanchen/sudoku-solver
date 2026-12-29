@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { conflicts, isGrid, isValidPlacement, search, solve, solveUnique, statusOf, undeterminedCells, type Grid } from '../src/solver.ts';
+import { conflicts, doubtfulCages, isGrid, isValidPlacement, search, solve, solveUnique, statusOf, undeterminedCells, type Grid, type Rules } from '../src/solver.ts';
 
 // The puzzles and cases of tests/test_solver.py.
 const PUZZLE: Grid = [
@@ -67,5 +68,38 @@ test('6x6 boxes are two rows by three columns', () => {
 test('an exhausted budget is not a unique solution', () => {
   const empty: Grid = Array.from({ length: 9 }, () => Array(9).fill(0));
   assert.equal(search(empty, 2, 10).exhausted, true);
-  assert.deepEqual(solveUnique(empty, 10), { solution: null, count: 2 });
+  assert.deepEqual(solveUnique(empty, {}, 10), { solution: null, count: 2 });
+});
+
+test('the real variants: one solution each, found in as many steps as in Python', () => {
+  // tests/test_solver.py has the same numbers.
+  const steps: Record<string, number> = JSON.parse(readFileSync(new URL('../../tests/fixtures/variant_steps.json', import.meta.url), 'utf8'));
+  for (const file of ['labels', 'dev_labels']) {
+    const labels = JSON.parse(readFileSync(new URL(`../../data/variants/${file}.json`, import.meta.url), 'utf8'));
+    for (const [name, label] of Object.entries<any>(labels)) {
+      const givens: Grid = label.givens.map((row: string) => [...row].map(Number));
+      const rules: Rules = {
+        cages: (label.cages ?? []).map((cage: any) => ({
+          cells: cage.cells.map((i: number) => [Math.floor(i / 9), i % 9]), total: cage.sum,
+        })),
+        regions: label.regions?.map((row: string) => [...row].map((v) => Number(v) - 1)),
+      };
+      const { found, nodes } = search(givens, 2, 100_000, rules);
+      assert.equal(found.length, 1, name);
+      assert.equal(nodes, steps[name], name);
+      assert.deepEqual(conflicts(found[0], rules), [], name);
+      assert.ok(rules.cages!.every(({ cells, total }) => cells.reduce((sum, [r, c]) => sum + found[0][r][c], 0) === total), name);
+    }
+  }
+});
+
+test('cages: a digit twice is a conflict, a total out of reach is pointed out', () => {
+  const grid: Grid = Array.from({ length: 6 }, () => Array(6).fill(0));
+  grid[0][2] = grid[1][3] = 4;
+  const cages: Rules['cages'] = [{ cells: [[0, 2], [0, 3], [1, 3]], total: 9 }];
+  assert.deepEqual(conflicts(grid, { cages }), [[0, 2], [1, 3]]);
+  assert.deepEqual(conflicts(grid), []);
+  grid[0][2] = 1;
+  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 0], [0, 1]], total: 12 }, { cells: [[0, 2], [0, 3]], total: 8 }]), [0, 1]);
+  assert.deepEqual(doubtfulCages(grid, [{ cells: [[0, 2], [0, 3]], total: 7 }]), []);
 });

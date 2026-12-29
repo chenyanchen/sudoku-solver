@@ -7,6 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from ..solver.backtracking import CLASSIC, Cage, Rules
 from .cage_cnn_arch import MARGIN, PX
 
 
@@ -32,3 +33,49 @@ class CageCnn:
         lines = borders[0] > 0
         lines[[0, 2], :, -1] = lines[[1, 3], -1, :] = True  # the grid's edge
         return lines, sums[0].argmax(0)
+
+
+def _areas(right: np.ndarray, below: np.ndarray) -> list[list[tuple[int, int]]] | None:
+    """The areas that lines enclose, by their first cells; None if a line ends inside one."""
+    size = len(right)
+    area = np.full((size, size), -1)
+    areas: list[list[tuple[int, int]]] = []
+    for first in np.ndindex(size, size):
+        if area[first] >= 0:
+            continue
+        cells = [first]
+        area[first] = len(areas)
+        for r, c in cells:  # grows while it is walked
+            for near, line in (((r, c + 1), right[r, c]), ((r + 1, c), below[r, c]),
+                               ((r, c - 1), c == 0 or right[r, c - 1]), ((r - 1, c), r == 0 or below[r - 1, c])):
+                if not line and area[near] < 0:
+                    area[near] = len(areas)
+                    cells.append(near)
+        areas.append(sorted(cells))
+    inside = (right[:, :-1] & (area[:, :-1] == area[:, 1:])).any() or (below[:-1] & (area[:-1] == area[1:])).any()
+    return None if inside else areas
+
+
+def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
+    """The rules that the lines and sums of CageCnn.read() show; None if they do not fit together.
+
+    An area without a sum is no cage: some apps stop drawing one that is filled
+    in. Nothing is mended here, and whether the sums add up is not asked.
+    """
+    size = len(sums)
+    cages, regions = _areas(*lines[:2]), _areas(*lines[2:])
+    if cages is None or regions is None or any(len(cells) != size for cells in regions):
+        return None
+    found = []
+    for cells in cages:
+        totals = [int(sums[cell]) for cell in cells if sums[cell]]
+        if len(totals) > 1 or totals and len(cells) > size:
+            return None
+        if totals:
+            found.append(Cage(tuple(cells), totals[0]))
+    region_of = [[0] * size for _ in range(size)]
+    for k, cells in enumerate(regions):
+        for r, c in cells:
+            region_of[r][c] = k
+    shown = tuple(map(tuple, region_of))
+    return Rules(tuple(found), None if shown == CLASSIC.region_of(size) else shown)
