@@ -34,6 +34,7 @@ from scripts.synth_grid_cnn_data import Renderer, find_fonts  # noqa: E402
 
 PAD = 0.7  # cells of page around the grid
 # Hues that apps give to cages and regions.
+LEAST_CONTRAST = 20  # between the colours of two neighbours, of 255 in the channel that differs most
 PALETTE = [(226, 120, 110), (236, 170, 80), (214, 190, 60), (110, 190, 100), (80, 190, 190), (90, 150, 230),
            (150, 120, 220), (220, 120, 190), (150, 150, 150)]
 
@@ -96,6 +97,17 @@ class CageRenderer(Renderer):
             chosen[int(k)] = free[self.rng.integers(len(free))]
         return chosen
 
+    def distinct(self, shown) -> list:
+        """Hues for PALETTE's places that can be told apart; `shown` gives a hue as it is drawn."""
+        hues = []
+        for _ in range(400):
+            hue = self.color(PALETTE[self.rng.integers(len(PALETTE))], 45)
+            if all(max(abs(a - b) for a, b in zip(shown(hue), shown(other))) >= LEAST_CONTRAST for other in hues):
+                hues.append(hue)
+            if len(hues) == len(PALETTE):
+                break
+        return hues + [self.color(p, 0) for p in PALETTE[len(hues):]]
+
     def dashed(self, dr: ImageDraw.ImageDraw, seg, colour, width: int, dash: float, gap: float) -> None:
         """A line of dashes, or a whole one if they have no gap."""
         x0, y0, x1, y1 = seg
@@ -116,11 +128,12 @@ class CageRenderer(Renderer):
         r = self.rng
         n = int(r.choice([9, 6], p=[0.85, 0.15]))
         bh, bw = BOXES[n]
-        kind = r.choice(["killer", "jigsaw", "both", "classic"], p=[0.5, 0.15, 0.03, 0.32])
+        kind = r.choice(["killer", "jigsaw", "both", "classic"], p=[0.5, 0.15, 0.05, 0.3])
         cages = self.partition(n) if kind in ("killer", "both") else np.full((n, n), -1)
         regions = np.add.outer(np.arange(n) // bh * (n // bw), np.arange(n) // bw)
         if kind in ("jigsaw", "both"):
             regions = self.jigsaw(n, bw, bh)
+        plain = kind in ("killer", "classic") and self.p(0.06)  # shows no boxes: they are the player's to know
         filled = np.zeros((n, n), bool)
         if (cages >= 0).any() and self.p(0.25):  # cages not drawn: filled in, or never there
             done = r.choice(np.unique(cages), int(r.integers(1, 5)), replace=False)
@@ -142,23 +155,27 @@ class CageRenderer(Renderer):
 
         # Cells' colours: boxes, regions or cages, then what the player has selected.
         hues = [self.color(PALETTE[i], 25) for i in r.permutation(len(PALETTE))]
-        cage_fill = kind == "killer" and self.p(0.25)
+        cage_fill = kind == "killer" and self.p(0.35)
         ids = cages if cage_fill else regions
         if cage_fill or (kind in ("jigsaw", "both") and self.p(0.55)):
-            strength, colour_of = self.u(0.25 if cage_fill else 0.12, 0.65), self.colouring(ids, int(r.integers(4, len(hues) + 1)))
+            strength, count = self.u(0.25 if cage_fill else 0.12, 0.65), int(r.integers(4, len(hues) + 1))
+            if cage_fill:  # nothing else may tell the cages apart
+                hues = self.distinct(lambda hue: mix(strength, hue))
+            colour_of = self.colouring(ids, count)
             for p, k in np.ndenumerate(ids):
                 fill[p] = mix(strength, hues[colour_of[int(k)]]) if k >= 0 else paper
-        elif self.p(0.2):
+        elif not plain and self.p(0.2):
             shade = mix(self.u(0.05, 0.18))
             for a, b in fill:
                 if (a // bh + b // bw) % 2 == 0:
                     fill[a, b] = shade
         if self.p(0.4):
             sr, sc = (int(v) for v in r.integers(n, size=2))
+            box = -1 if plain else regions[sr, sc]
             tint = self.color((120, 160, 220), 40) if self.p(0.6) else ink
             weak, strong = self.u(0.05, 0.2), self.u(0.2, 1.0)
             for a, b in fill:
-                if a == sr or b == sc or regions[a, b] == regions[sr, sc]:
+                if a == sr or b == sc or regions[a, b] == box:
                     fill[a, b] = mix(weak, tint, fill[a, b])
             fill[sr, sc] = mix(strong, tint, fill[sr, sc])
         for (a, b), colour in fill.items():
@@ -173,20 +190,21 @@ class CageRenderer(Renderer):
                     dr.line([at(x0), at(y0), at(x1), at(y1)], fill=mix(1 - step / 9, hues[colour_of[int(k)]]),
                             width=int(depth * cell / 8) + 2)
 
-        # Lines of the grid. Without bold ones the boxes are the player's to know.
         thin = cell * self.u(0.01, 0.035)
-        bold = thin * self.u(1.5, 4) if kind != "classic" or self.p(0.9) else thin
+        bold = thin * self.u(1.5, 4)
         soft = mix(self.u(0.12, 0.6)) if self.p(0.55) else ink
         dots = (cell * self.u(0.03, 0.12), cell * self.u(0.03, 0.1)) if self.p(0.08) else (0.0, 0.0)
         for k in range(1, n):
             self.dashed(dr, (at(k), at(0), at(k), at(n)), soft, max(1, round(thin)), *dots)
             self.dashed(dr, (at(0), at(k), at(n), at(k)), soft, max(1, round(thin)), *dots)
+        if plain:
+            regions = np.zeros((n, n), int)
         for x0, y0, x1, y1, _ in edges(regions, 0):
             dr.line([at(x0), at(y0), at(x1), at(y1)], fill=ink, width=max(1, round(bold)))
         dr.rectangle([at(0), at(0), at(n), at(n)], outline=ink, width=max(1, round(bold * self.u(1, 1.6))))
 
         # Cages: lines inside them, coloured cells, or both.
-        lines = (cages >= 0).any() and (not cage_fill or self.p(0.5))
+        lines = (cages >= 0).any() and (not cage_fill or self.p(0.4))
         inset = self.u(0.03, 0.12)
         cage_ink = ink if self.p(0.4) else mix(self.u(0.55, 1)) if self.p(0.5) else self.color((90, 90, 90), 40)
         if lines:
@@ -196,8 +214,10 @@ class CageRenderer(Renderer):
                          "ticks": (self.u(0.015, 0.03), self.u(0.02, 0.05)), "solid": (0.0, 0.0)}[style]
             coloured = self.p(0.3) or style == "ticks" and self.p(0.7)
             colour_of = self.colouring(cages, len(hues))
+            contrast = lambda hue: max(abs(a - b) for a, b in zip(hue, paper))
+            line_hues = [hue if contrast(hue) >= 3 * LEAST_CONTRAST else mix(0.5, ink, hue) for hue in hues]
             for x0, y0, x1, y1, k in edges(cages, inset):
-                self.dashed(dr, (at(x0), at(y0), at(x1), at(y1)), hues[colour_of[int(k)]] if coloured else cage_ink,
+                self.dashed(dr, (at(x0), at(y0), at(x1), at(y1)), line_hues[colour_of[int(k)]] if coloured else cage_ink,
                             max(1, round(width)), dash * cell, gap * cell)
 
         # Digits, and pencil marks: small numbers that are no sums.

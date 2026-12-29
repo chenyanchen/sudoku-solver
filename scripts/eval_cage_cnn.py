@@ -4,7 +4,9 @@
 - uploads: data/variants/labels.json; for reporting only.
 - classic: uploads in neither the training nor the test set.
 
-Corners come from the Grid CNN, as in use.
+Corners come from the Grid CNN, as in use. A grid is exact when its rules are the
+label's. Lines and sums that do not fit together make none (`none`): such a
+mistake shows, any other goes unseen.
 
 Usage:
     uv run python scripts/eval_cage_cnn.py --model <cage_cnn.onnx> [--output-json out.json]
@@ -26,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.cage_cnn import CageCnn  # noqa: E402
+from backend.cv.cage_cnn import CageCnn, rules_shown  # noqa: E402
 from backend.cv.cage_cnn_arch import BORDERS  # noqa: E402
 from backend.solver.backtracking import BOXES  # noqa: E402
 
@@ -72,8 +74,10 @@ def score(job: tuple[str, str, dict | None]) -> dict:
     lines, sums = CAGES.read(image, view.corners, view.size)
     true_lines, true_sums = truth(label, view.size)
     off = {name: int(n) for name, n in zip(BORDERS, (lines != true_lines).sum((1, 2)))}
+    rules = rules_shown(lines, sums)
     return result | {
-        "read": True, "cages": off["cage_right"] + off["cage_below"], "regions": off["region_right"] + off["region_below"],
+        "read": True, "exact": rules is not None and rules == rules_shown(true_lines, true_sums), "none": rules is None,
+        "cages": off["cage_right"] + off["cage_below"], "regions": off["region_right"] + off["region_below"],
         "sums": [[int(r), int(c), int(true_sums[r, c]), int(sums[r, c])] for r, c in np.argwhere(sums != true_sums)],
     }
 
@@ -99,13 +103,14 @@ def main() -> int:
     aggregate = {}
     for kind in ("dev", "uploads", "classic"):
         read = [r for r in results if r["kind"] == kind and r["read"]]
-        exact = [r for r in read if not (r["cages"] or r["regions"] or r["sums"])]
-        aggregate[kind] = {"images": sum(r["kind"] == kind for r in results), "read": len(read), "exact": len(exact),
+        aggregate[kind] = {"images": sum(r["kind"] == kind for r in results), "read": len(read),
+                           "exact": sum(r["exact"] for r in read), "none": sum(r["none"] for r in read),
                            "cage_lines": sum(r["cages"] for r in read), "region_lines": sum(r["regions"] for r in read),
                            "sums": sum(len(r["sums"]) for r in read)}
         for r in read:
-            if kind != "classic" or r not in exact:
-                print(f"{kind:8} {r['image']:26} wrong cage lines {r['cages']:3}, region lines {r['regions']:3},"
+            if kind != "classic" or not r["exact"]:
+                verdict = "exact" if r["exact"] else "none" if r["none"] else "WRONG"
+                print(f"{kind:8} {r['image']:26} {verdict:5} wrong cage lines {r['cages']:3}, region lines {r['regions']:3},"
                       f" sums [row, column, true, read] {r['sums'][:6]}{' ...' if len(r['sums']) > 6 else ''}")
     print(json.dumps(aggregate, indent=1))
     if args.output_json:

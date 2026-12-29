@@ -60,11 +60,12 @@ def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
     """The rules that the lines and sums of CageCnn.read() show; None if they do not fit together.
 
     An area without a sum is no cage: some apps stop drawing one that is filled
-    in. Nothing is mended here, and whether the sums add up is not asked.
+    in. A grid without lines for regions has the usual boxes. Nothing is mended
+    here, and whether the sums add up is not asked.
     """
     size = len(sums)
     cages, regions = _areas(*lines[:2]), _areas(*lines[2:])
-    if cages is None or regions is None or any(len(cells) != size for cells in regions):
+    if cages is None or regions is None or len(regions) > 1 and any(len(cells) != size for cells in regions):
         return None
     found = []
     for cells in cages:
@@ -78,4 +79,4 @@ def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
         for r, c in cells:
             region_of[r][c] = k
     shown = tuple(map(tuple, region_of))
-    return Rules(tuple(found), None if shown == CLASSIC.region_of(size) else shown)
+    return Rules(tuple(found), None if len(regions) == 1 or shown == CLASSIC.region_of(size) else shown)

@@ -37,6 +37,7 @@ from scripts.train_grid_cnn import DEFAULT_LABELS, load_dataset, split_dataset  
 SYNTH_VAL_EVERY = 20
 REAL_DRAWS = 4  # copies of each real grid per epoch, each with its own corners
 CORNER_ERROR = 0.03  # of those, in cells
+JITTER = 0.004  # of every grid, anew in each epoch; in halves of the image: 1.2 pixels
 
 
 def borders(cages: np.ndarray, regions: np.ndarray) -> np.ndarray:
@@ -107,13 +108,17 @@ def loader(items: list[tuple], batch: int, shuffle: bool, workers: int):
     return DataLoader(Grids(), batch_sampler=BySize(), num_workers=workers, persistent_workers=workers > 0, pin_memory=workers > 0)
 
 
-def recolour(images):
-    """Other light, other colours, now and then a dark theme; on the device, a batch at once."""
+def augment(images):
+    """Slightly other corners, other light, other colours, now and then a dark theme; on the device, a batch at once."""
     import torch
+    import torch.nn.functional as F
 
     n = len(images)
     u = lambda a, b, *shape: torch.rand(n, *(shape or (1, 1, 1)), device=images.device) * (b - a) + a
-    x = images.float()
+    # Moved, stretched and turned by a pixel or two, so that no epoch shows the same pixels again.
+    flat = torch.eye(2, 3, device=images.device).expand(n, 2, 3)
+    x = F.grid_sample(images.permute(0, 3, 1, 2).float(), F.affine_grid(flat + torch.randn_like(flat) * JITTER, (n, 3, *images.shape[1:3]),
+                      align_corners=False), padding_mode="reflection", align_corners=False).permute(0, 2, 3, 1)
     x = torch.where(u(0, 1) < 0.1, 255 - x, x)
     x = torch.where(u(0, 1) < 0.3, x.flip(3), x)
     x = (x - 128) * u(0.6, 1.2) * u(0.9, 1.1, 1, 1, 3) + 128 + u(-30, 30)
@@ -148,7 +153,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="Train the Cage CNN")
     parser.add_argument("--synth", type=Path, required=True, help="Output of scripts/synth_cage_cnn_data.py")
-    parser.add_argument("--arch", default="cage_16-24-48-64-96", help="See cage_cnn_arch.py")
+    parser.add_argument("--arch", default="cage_16-32-64-96-96", help="See cage_cnn_arch.py")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS, help="Groups the val split by puzzle")
     parser.add_argument("--epochs", type=int, default=40)
@@ -179,7 +184,10 @@ def main() -> int:
     train_loader = loader(train_items, args.batch_size, True, args.workers)
     val_loaders = {"synth": loader(synth[::SYNTH_VAL_EVERY], 64, False, 0), "real": loader(load_real(real_val, 0, rng), 64, False, 0)}
 
+    torch.backends.cudnn.benchmark = True
     model = create_cage_model(args.arch).to(device)
+    if device.type == "cuda":  # faster there; MPS cannot train with it
+        model = model.to(memory_format=torch.channels_last)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.OneCycleLR(optimizer, args.lr, total_steps=args.epochs * len(train_loader), pct_start=0.1)
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
@@ -206,7 +214,7 @@ def main() -> int:
                 images, lines, sums = (t.to(device, non_blocking=device.type == "cuda") for t in (images, lines, sums))
                 optimizer.zero_grad(set_to_none=True)
                 with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
-                    out = model(recolour(images))
+                    out = model(augment(images))
                 loss = loss_of(*(t.float() for t in out), lines, sums)
                 scaler.scale(loss).backward()
                 scaler.step(optimizer)

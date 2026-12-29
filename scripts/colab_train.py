@@ -63,7 +63,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
 SYNTH_16 = "assets/synth_16x16"
-SYNTH_CAGE = "assets/synth_cage_v1"  # scripts/synth_cage_cnn_data.py output
+SYNTH_CAGE = "assets/synth_cage_v2"  # scripts/synth_cage_cnn_data.py output
 SYNTH_GRID = "assets/synth_corner_v5"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
