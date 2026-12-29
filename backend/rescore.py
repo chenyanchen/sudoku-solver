@@ -26,7 +26,6 @@ import numpy as np
 from scripts.sync_data import Lake, hf_token
 
 from .api.routes import read_image
-from .solver.backtracking import solve_givens
 from .heap import return_large_frees
 
 API = "https://sudokusolver-api.siliconseries.com"
@@ -74,7 +73,7 @@ def main() -> None:
             items.append({
                 "image_sha256": key.removeprefix("uploads/").split(".")[0],
                 "detector": reading.detector_name if reading else None,
-                "status": solve_givens(result.grid).status if result else None,
+                "status": reading.status if reading else None,
                 "grid": result.grid if result else None,
                 "latency_ms": latency_ms,
                 "ocr_model": result.metadata["model_version"] if result else None,

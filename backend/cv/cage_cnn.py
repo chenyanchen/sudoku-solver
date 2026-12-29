@@ -10,6 +10,8 @@ import numpy as np
 from ..solver.backtracking import CLASSIC, Cage, Rules
 from .cage_cnn_arch import MARGIN, PX
 
+DEFAULT_CAGE_CNN_MODEL = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_cage_cnn.onnx"
+
 
 def warp_with_margin(image: np.ndarray, corners: np.ndarray, size: int) -> np.ndarray:
     """The straightened grid with MARGIN pixels around it, PX per cell: what the Cage CNN sees, in training and in use."""

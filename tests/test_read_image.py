@@ -6,6 +6,7 @@ import pytest
 from backend.api import routes
 from backend.cv.grid_cnn import GridView
 from backend.cv.digits import DigitReading
+from backend.solver.backtracking import CLASSIC, UNSOLVABLE, Cage
 
 QUAD = np.float32([[10, 10], [90, 10], [90, 90], [10, 90]])
 IMAGE = np.full((100, 100, 3), 255, np.uint8)
@@ -41,6 +42,29 @@ def test_a_grid_is_read_once_at_the_size_seen(seen, size):
     reading = routes.read_image(IMAGE)
     assert calls == [(50 * size, size)]
     assert reading.digits.grid[0][:2] == [5, 5]  # unsolvable, and not the recognizer's business
+
+
+@pytest.mark.parametrize("size", [6, 9])
+def test_rules_come_from_the_lines_seen_and_decide_what_solves(seen, monkeypatch, size):
+    lines, sums = np.zeros((4, size, size), bool), np.zeros((size, size), int)
+    lines[[0, 2], :, -1] = lines[[1, 3], -1] = True
+
+    class CageCnn:
+        def read(self, image, corners, size_):
+            assert size_ == size
+            return lines, sums
+
+    monkeypatch.setattr(routes, "_get_cage_cnn", lambda: CageCnn())
+    seen(GridView(QUAD, size, 0.9, 0.9))
+    assert routes.read_image(IMAGE).rules == CLASSIC
+    lines[0, 0, 1] = lines[1, 0, :2] = True
+    sums[0, 0] = 5
+    (cage,) = routes.read_image(IMAGE).rules.cages
+    assert cage == Cage(((0, 0), (0, 1)), 5)
+    sums[0, 1] = 3  # two sums in one cage
+    reading = routes.read_image(IMAGE)
+    assert reading.rules is None and reading.status == UNSOLVABLE
+    assert reading.digits.grid[0][:2] == [5, 5]  # the givens stand
 
 
 @pytest.mark.parametrize("view", [None, GridView(QUAD, 0, 0.9, 0.9)])

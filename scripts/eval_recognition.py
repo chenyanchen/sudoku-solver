@@ -1,4 +1,5 @@
-"""Compare readings with the labels: a reading is exact when its givens are the ones in the image.
+"""Compare readings with the labels: a reading is exact when its givens are the ones in the image,
+and its rules a classic Sudoku's, as those of all these images are (variants: scripts/eval_cage_cnn.py).
 
 The solver has no say here. It cannot tell a misread from a player's mistake,
 and what it repaired would hide what the recognizer got wrong.
@@ -22,6 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._paths import DEFAULT_CORNERS, GATE_LABELS, load_corner_labels, resolve_image_path
 
 from backend.api.routes import read_image
+from backend.solver.backtracking import CLASSIC, Rules
 from backend.cv.digits import read_digits
 from backend.cv.digit_cnn import DigitCnn, DEFAULT_DIGIT_CNN_MODEL
 from backend.cv.cell_extractor import CELL_PX
@@ -57,18 +59,18 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def load_warped_grid(image_path: Path, corners, size: int) -> np.ndarray:
-    """The grid by its labeled corners, or as the web path finds it."""
+def load_warped_grid(image_path: Path, corners, size: int) -> tuple[np.ndarray, Rules | None]:
+    """The grid by its labeled corners, or as the web path finds it, with the rules that one sees."""
     image = cv2.imread(str(image_path))
     if image is None:
         raise FileNotFoundError(f"Cannot load image: {image_path}")
     if corners is not None:
         h, w = image.shape[:2]
-        return warp_grid(image, corners * np.array([w, h]), CELL_PX * size)
+        return warp_grid(image, corners * np.array([w, h]), CELL_PX * size), CLASSIC
     reading = read_image(image)
     if reading is None:
         raise ValueError(f"No Sudoku grid found: {image_path}")
-    return reading.warped
+    return reading.warped, reading.rules
 
 
 def evaluate_single_grid(pred, truth):
@@ -119,6 +121,7 @@ def merge_metrics(all_metrics):
         "digit9_hit": 0,
         "false_positive_blank": 0,
         "grid_exact": 0,
+        "variant_seen": 0,
     }
 
     for m in all_metrics:
@@ -162,17 +165,19 @@ def main() -> int:
             continue
         try:
             corners = corners_by_name[image_path.name] if args.detector == "gt" else None
-            warped = load_warped_grid(image_path, corners, len(truth))
+            warped, rules = load_warped_grid(image_path, corners, len(truth))
             grid = read_digits(digit_cnn, warped, warped.shape[0] // CELL_PX).grid
             m = evaluate_single_grid(grid, truth)
             m["predicted"] = grid
+            m["variant_seen"] = rules != CLASSIC
+            m["grid_exact"] &= not m["variant_seen"]
         except (ValueError, FileNotFoundError, KeyError) as exc:
             m = evaluate_single_grid([[0] * len(truth) for _ in truth], truth)
             m["error"] = str(exc)
         metrics.append(m)
         per_image[image_name] = m
         if not m["grid_exact"]:
-            print(f"[{args.detector}] {image_name}: {m.get('error') or m['wrong']}")
+            print(f"[{args.detector}] {image_name}: {m.get('error') or m['wrong'] or 'read as a variant'}")
 
     if skipped:
         print(f"\nSkipped {len(skipped)} labels whose image is missing: {skipped}")

@@ -364,6 +364,23 @@ def test_a_total_that_no_digits_reach_is_pointed_out_and_left_as_it_is():
     assert cages[0].total == 12
 
 
+def test_solve_endpoint_takes_cages_and_regions():
+    from fastapi.testclient import TestClient
+    from backend.main import app
+
+    empty = [[0] * 6 for _ in range(6)]
+    with TestClient(app) as client:
+        solve = lambda rules: client.post("/api/v1/sudoku:solve", json={"grid": {"cells": empty}, "rules": rules})
+        singles = [{"cells": [[r, c]], "total": SOLUTION_6[r][c]} for r in range(6) for c in range(6)]
+        body = solve({"cages": singles}).json()
+        assert body["status"] == "unique" and body["solved"] == SOLUTION_6
+        body = solve({"cages": [{"cells": [[0, 0], [0, 1]], "total": 12}]}).json()
+        assert body["status"] == "unsolvable" and body["doubtful"] == [0] and body["conflicts"] == []
+        assert solve({"regions": [list(row) for row in JIGSAW_6]}).json()["success"]
+        for wrong in ({"cages": singles + singles[:1]}, {"cages": [{"cells": [[0, 6]], "total": 3}]}, {"regions": empty}):
+            assert solve(wrong).status_code == 422
+
+
 def test_undetermined_cells_of_a_killer():
     rules = Rules(tuple(Cage((cell,), SOLUTION_6[cell[0]][cell[1]]) for cell in (
         (r, c) for r in range(6) for c in range(6) if (r, c) not in ((0, 0), (0, 1), (4, 0), (4, 1)))))

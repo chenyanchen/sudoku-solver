@@ -23,9 +23,9 @@ export interface Rules {
   regions?: Grid | null;
 }
 
-const CLASSIC: Rules = {};
+export const CLASSIC: Rules = {};
 
-const boxesOf = (size: number): Grid => {
+export const boxesOf = (size: number): Grid => {
   const [boxRows, boxCols] = BOXES[size]; // as many boxes side by side as a box has rows
   return Array.from({ length: size }, (_, r) => Array.from({ length: size }, (_, c) =>
     Math.floor(r / boxRows) * boxRows + Math.floor(c / boxCols)));
@@ -119,6 +119,51 @@ export function undeterminedCells(
     }
   }
   return [...marked].sort((a, b) => a - b).map((k) => [Math.floor(k / size), k % size]);
+}
+
+/** What the solver has to say about a puzzle. */
+export interface Answer {
+  success: boolean;
+  original: Grid;
+  solved: Grid | null;
+  status: Status;
+  /** When unsolvable: givens that repeat, and cages (by their place in `rules.cages`) whose totals no digits reach. */
+  conflicts?: [number, number][];
+  doubtful?: number[];
+  /** When ambiguous: the cells that differ between solutions, null if that could not be settled in time. */
+  undetermined?: [number, number][] | null;
+}
+
+export function answer(grid: Grid, rules = CLASSIC): Answer {
+  const unsolved = (repeated: [number, number][], doubtful: number[]): Answer =>
+    ({ success: false, original: grid, solved: null, status: 'unsolvable', conflicts: repeated, doubtful });
+  const repeated = conflicts(grid, rules);
+  const doubtful = doubtfulCages(grid, rules.cages ?? []);
+  if (repeated.length || doubtful.length) return unsolved(repeated, doubtful);
+  const { solution: unique, count } = solveUnique(grid, rules);
+  const solved = unique ?? solve(grid, rules);
+  if (!solved) return unsolved([], []);
+  const undetermined = count > 1 ? undeterminedCells(grid, solved, rules) : [];
+  if (undetermined === null || undetermined.length) {
+    return { success: true, original: grid, solved, status: 'ambiguous', undetermined };
+  }
+  return { success: true, original: grid, solved, status: 'unique' };
+}
+
+/** Are these rules for a grid of `size`? For what comes from outside. */
+export function isRules(value: unknown, size: number): value is Rules {
+  if (typeof value !== 'object' || value === null) return false;
+  const { cages = [], regions = null } = value as Rules;
+  const within = (n: unknown, from: number, to: number) => Number.isInteger(n) && (n as number) >= from && (n as number) <= to;
+  if (!Array.isArray(cages) || !cages.every((cage) => Array.isArray(cage?.cells) && within(cage.cells.length, 1, size)
+    && within(cage.total, 1, (size * (size + 1)) / 2)
+    && cage.cells.every((cell: unknown) => Array.isArray(cell) && cell.length === 2 && cell.every((n) => within(n, 0, size - 1))))) return false;
+  const inCages = cages.flatMap((cage) => cage.cells.map(([r, c]) => r * size + c));
+  if (new Set(inCages).size !== inCages.length) return false;
+  if (regions === null) return true;
+  if (!Array.isArray(regions) || regions.length !== size || !regions.every((row) => Array.isArray(row) && row.length === size)) return false;
+  const cells = regions.flat();
+  return cells.every((k) => within(k, 0, size - 1)) && Array.from({ length: size }, (_, k) => cells.filter((x) => x === k).length).every((n) => n === size);
 }
 
 function bitCount(x: number): number {

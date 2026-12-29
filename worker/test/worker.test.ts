@@ -301,6 +301,28 @@ test('sudoku:solve tells conflicts from other unsolvable puzzles, and refuses wh
   assert.equal(noGrid.status, 422);
 });
 
+test('cages and regions: solved with, refused if malformed, kept with a correction only if the uploader changed them', async () => {
+  const { env, db } = makeTestEnv();
+  const post = (path: string, body: unknown) => worker.fetch(new Request(`https://api.test/api/v1/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  }), env);
+  const cages = [{ cells: [[0, 0], [0, 1]], total: 18 }];
+  const impossible = await (await post('sudoku:solve', { grid: { cells: EMPTY_GRID }, rules: { cages } })).json() as Record<string, unknown>;
+  assert.deepEqual([impossible.status, impossible.doubtful], ['unsolvable', [0]]);
+  assert.equal((await post('sudoku:solve', { grid: { cells: EMPTY_GRID }, rules: { cages: [...cages, ...cages] } })).status, 422);
+
+  const reading = await worker.fetch(makeReadingRequest(JPG, { detector: 'grid_cnn', status: 'unique', grid: EMPTY_GRID, latency_ms: 40 }), env);
+  const { token } = (await reading.json()) as { token: string };
+  const rules = () => db.prepare('SELECT rules FROM corrections ORDER BY id DESC').get() as { rules: string | null };
+  assert.equal((await post('sudoku:feedback', { token, grid: { cells: EMPTY_GRID } })).status, 200);
+  assert.equal(rules().rules, null);
+  assert.equal((await freshStats(env, db)).solved, 1);
+  assert.equal((await post('sudoku:feedback', { token, grid: { cells: EMPTY_GRID }, rules: { cages } })).status, 200);
+  assert.deepEqual(JSON.parse(rules().rules!), { cages });
+  assert.equal((await freshStats(env, db)).solved, 0, 'a sum was misread');
+  assert.equal((await post('sudoku:feedback', { token, grid: { cells: EMPTY_GRID }, rules: { cages: 'x' } })).status, 422);
+});
+
 test('rejects oversized uploads with 413 and sets CORS headers on preflight', async () => {
   const { env } = makeTestEnv({ MAX_UPLOAD_BYTES: '4' });
   const resp = await worker.fetch(makeReadingRequest(JPG, { status: null }), env);

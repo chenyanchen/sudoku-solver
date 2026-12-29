@@ -1,7 +1,7 @@
 // Cloudflare Worker API for Sudoku Solver (browser-recognition architecture).
 // Stores readings/corrections/rescores in D1 and deduplicated upload images in R2.
 
-import { conflicts, isGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
+import { answer, isGrid, isRules, type Grid } from '../../recognizer/src/solver.ts';
 import {
   addCorrection,
   addReading,
@@ -57,52 +57,15 @@ function json(data: unknown, status: number, cors: Record<string, string>): Resp
 }
 
 function handleSolve(body: unknown, cors: Record<string, string>): Response {
-  const grid = (body as { grid?: { cells?: unknown } } | null)?.grid?.cells;
+  const { grid: puzzle, rules } = (body ?? {}) as { grid?: { cells?: unknown }; rules?: unknown };
+  const grid = puzzle?.cells;
   if (!isGrid(grid)) return json({ detail: 'Not a 6x6, 9x9 or 16x16 grid.' }, 422, cors);
-  const repeated = conflicts(grid);
-  if (repeated.length) {
-    return json(
-      {
-        success: false,
-        original: grid,
-        solved: null,
-        message: 'Givens repeat in a row, column or box',
-        status: 'unsolvable',
-        conflicts: repeated,
-      },
-      200,
-      cors,
-    );
-  }
-  const { solution: unique, count } = solveUnique(grid);
-  const solved = unique ?? solve(grid);
-  if (!solved) {
-    return json(
-      { success: false, original: grid, solved: null, message: 'Puzzle has no solution', status: 'unsolvable', conflicts: [] },
-      200,
-      cors,
-    );
-  }
-  const undetermined = count > 1 ? undeterminedCells(grid, solved) : [];
-  if (undetermined === null || undetermined.length > 0) {
-    return json(
-      {
-        success: true,
-        original: grid,
-        solved,
-        message: 'Puzzle has several solutions',
-        status: 'ambiguous',
-        undetermined,
-      },
-      200,
-      cors,
-    );
-  }
-  return json(
-    { success: true, original: grid, solved, message: 'Puzzle solved successfully', status: 'unique' },
-    200,
-    cors,
-  );
+  if (rules != null && !isRules(rules, grid.length)) return json({ detail: 'Invalid cages or regions' }, 422, cors);
+  const result = answer(grid, rules ?? undefined);
+  const message = result.conflicts?.length ? 'Givens repeat in a row, column or box'
+    : result.doubtful?.length ? 'No digits add up to the sum of a cage'
+      : { unique: 'Puzzle solved successfully', ambiguous: 'Puzzle has several solutions', unsolvable: 'Puzzle has no solution' }[result.status];
+  return json({ ...result, message }, 200, cors);
 }
 
 async function handleCreateReading(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
@@ -182,9 +145,9 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
 }
 
 async function handleFeedback(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
-  let body: { token?: unknown; grid?: { cells?: unknown } };
+  let body: { token?: unknown; grid?: { cells?: unknown }; rules?: unknown };
   try {
-    body = (await request.json()) as { token?: unknown; grid?: { cells?: unknown } };
+    body = (await request.json()) as typeof body;
   } catch {
     return json({ detail: 'Invalid JSON' }, 400, cors);
   }
@@ -194,7 +157,10 @@ async function handleFeedback(request: Request, env: Env, cors: Record<string, s
   if (!token || !isGrid(grid)) {
     return json({ detail: 'Invalid Sudoku grid' }, 422, cors);
   }
-  const stored = await addCorrection(env.DB, token, grid);
+  // Cages or regions come along only if the uploader changed them.
+  const rules = body.rules ?? null;
+  if (rules !== null && !isRules(rules, grid.length)) return json({ detail: 'Invalid cages or regions' }, 422, cors);
+  const stored = await addCorrection(env.DB, token, grid, rules);
   if (!stored) return json({ detail: 'Unknown reading' }, 404, cors);
   return json({ stored: true }, 200, cors);
 }

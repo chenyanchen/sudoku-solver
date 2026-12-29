@@ -12,6 +12,7 @@ const { values } = parseArgs({
   options: {
     digit: { type: 'string', default: `${releases}sudoku_digit_cnn.onnx` },
     grid: { type: 'string', default: `${releases}sudoku_grid_cnn.onnx` },
+    cage: { type: 'string', default: `${releases}sudoku_cage_cnn.onnx` },
   },
 });
 

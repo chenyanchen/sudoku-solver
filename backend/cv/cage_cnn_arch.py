@@ -5,6 +5,7 @@ from __future__ import annotations
 PX = 64  # pixels per cell of its input
 MARGIN = PX // 4  # and around the grid: some apps draw a cage's sum across the corner of its cell
 MAX_SUM = 45
+SIZES = (6, 9)  # grids it learned from
 BORDERS = ("cage_right", "cage_below", "region_right", "region_below")
 
 

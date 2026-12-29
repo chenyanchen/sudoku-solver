@@ -7,7 +7,7 @@
 // its givens have one.
 // Keeps zero personal data: no IP addresses and no original file names.
 
-import type { Grid } from '../../recognizer/src/solver.ts';
+import type { Grid, Rules } from '../../recognizer/src/solver.ts';
 
 export const MIN_PUZZLE_GIVENS = 17;
 
@@ -183,12 +183,13 @@ export async function removeArchived(db: D1Like, bucket: R2Like, key: string): P
   await bucket.delete(key);
 }
 
-export async function addCorrection(db: D1Like, token: string, grid: Grid): Promise<boolean> {
+/** `rules`: cages or regions, if the uploader changed them too. */
+export async function addCorrection(db: D1Like, token: string, grid: Grid, rules: Rules | null = null): Promise<boolean> {
   const row = await db.prepare('SELECT id FROM readings WHERE token = ?').bind(token).first<{ id: number }>();
   if (!row) return false;
   await db
-    .prepare('INSERT INTO corrections (reading_id, created_at, grid) VALUES (?, ?, ?)')
-    .bind(row.id, nowIso(), JSON.stringify(grid))
+    .prepare('INSERT INTO corrections (reading_id, created_at, grid, rules) VALUES (?, ?, ?, ?)')
+    .bind(row.id, nowIso(), JSON.stringify(grid), rules && JSON.stringify(rules))
     .run();
   return true;
 }
@@ -257,7 +258,7 @@ async function countStats(db: D1Like): Promise<SolveStats> {
       `SELECT COUNT(*) AS total, COALESCE(SUM(CASE
           WHEN s.reading_id >= r.id THEN ${solvesExpr('s')}
           ELSE ${solvesExpr('r')} AND NOT EXISTS (
-              SELECT 1 FROM corrections c WHERE c.reading_id = r.id AND c.grid != r.grid
+              SELECT 1 FROM corrections c WHERE c.reading_id = r.id AND (c.grid != r.grid OR c.rules IS NOT NULL)
           )
       END), 0) AS solved
       FROM readings r

@@ -46,7 +46,7 @@ await build({
     ASSETS: JSON.stringify({
       opencv: asset(path('opencv/wasm/opencv_js.wasm'), 'opencv'),
       ort: asset(path('node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm'), 'ort'),
-      models: { digit: model('digit_cnn'), grid: model('grid_cnn') },
+      models: { digit: model('digit_cnn'), grid: model('grid_cnn'), cage: model('cage_cnn') },
     }),
   },
 });

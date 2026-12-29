@@ -298,6 +298,17 @@ def is_grid(grid: Grid) -> bool:
     return n in SIZES and all(len(row) == n and all(0 <= cell <= n for cell in row) for row in grid)
 
 
+def is_rules(rules: Rules, size: int) -> bool:
+    """Check that these are cages and regions of a grid of `size`. For what comes from outside."""
+    cells = [cell for cage in rules.cages for cell in cage.cells]
+    return (
+        len(set(cells)) == len(cells) and all(0 <= r < size and 0 <= c < size for r, c in cells)
+        and all(1 <= len(cage.cells) <= size and 1 <= cage.total <= size * (size + 1) // 2 for cage in rules.cages)
+        and (rules.regions is None or [len(row) for row in rules.regions] == [size] * size
+             and sorted(k for row in rules.regions for k in row) == sorted(list(range(size)) * size))
+    )
+
+
 def is_valid_grid(grid: Grid) -> bool:
     """Check that this is such a grid without duplicate givens."""
     return is_grid(grid) and not conflicts(grid)
