@@ -221,9 +221,10 @@ class CageRenderer(Renderer):
         # Sums, in each cage's first cell; some apps put them on a disc over the lines.
         sums = np.zeros((n, n), int)
         if (cages >= 0).any():
-            small = self.font(int(cell * self.u(0.19, 0.32)), path if self.p(0.5) else None)
-            ox, oy = (self.u(-0.08, 0.12), self.u(-0.05, 0.12))
+            self.sum_height = int(cell * self.u(0.19, 0.32))
+            small = self.font(self.sum_height, path if self.p(0.5) else None)
             back = r.choice(["none", "cell", "disc"], p=[0.5, 0.3, 0.2])
+            ox, oy = (self.u(0.02 if back == "none" else -0.08, 0.12) for _ in "xy")
             drawn = set()
             real = self.p(0.5)
             for (a, b), k in np.ndenumerate(cages):
@@ -256,8 +257,10 @@ class CageRenderer(Renderer):
             field = cv2.resize(r.normal(0, self.u(0.01, 0.06) * cell, (3, 3, 2)).astype(np.float32), (w, h), interpolation=cv2.INTER_CUBIC)
             xx, yy = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
             img = cv2.remap(img, xx + field[..., 0], yy + field[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-        # Pixels per cell when the picture was taken. Sums are a quarter of a cell high: with fewer, nobody reads them.
-        scale = min(1.0, self.u(42 if np.any(labels["sums"]) else 26, 190) / cell)
+        least, self.max_blur = 26, 2.0  # pixels per cell when the picture was taken
+        if np.any(labels["sums"]):  # smaller or more blurred, and nobody could read them
+            least, self.max_blur = 12 * cell / self.sum_height, 1.2
+        scale = min(1.0, self.u(least, 190) / cell)
         img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         img = self.photometric(img, photo)
         _, data = cv2.imencode(".jpg", cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, int(r.integers(50, 97))])
