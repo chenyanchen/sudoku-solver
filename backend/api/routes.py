@@ -9,33 +9,27 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from pathlib import Path
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..cv.cell_extractor import CELL_PX
-from ..cv.corner_cnn_detector import CornerCnnDetector
+from ..cv.grid_cnn import GridCnn
 from ..cv.detector import warp_grid
-from ..cv.grid_detector import has_regular_grid_lines, snap_to_lattice
-from ..cv.opencv_detector import OpenCVGridDetector
 from ..models.schemas import (
     HealthResponse,
     RecognizeResponse,
     SolveRequest,
     SolveResponse,
 )
-from ..ocr.cnn_digit_reader import CnnDigitReader
-from ..ocr.pipeline import AMBIGUOUS, MIN_PUZZLE_GIVENS, UNIQUE, UNSOLVABLE, Recognition, recognize
-from ..solver.backtracking import SudokuSolver, is_valid_grid
+from ..cv.digit_cnn import DigitCnn
+from ..cv.digits import DigitReading, read_digits
+from ..solver.backtracking import AMBIGUOUS, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
 
 router = APIRouter()
-_CNN_READER: CnnDigitReader | None = None
-_CNN16_READER: CnnDigitReader | None = None
-_CNN16_DEFAULT = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_16x16_cnn.onnx"
-_OPENCV = OpenCVGridDetector()
-_CORNER_CNN: CornerCnnDetector | None = None
+_DIGIT_CNN: DigitCnn | None = None
+_GRID_CNN: GridCnn | None = None
 _LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -75,25 +69,22 @@ def image_to_base64(image: np.ndarray) -> str:
     return base64.b64encode(buffer).decode("utf-8")
 
 
-def _get_corner_cnn() -> CornerCnnDetector | None:
-    global _CORNER_CNN
-    if _CORNER_CNN is None:
-        _CORNER_CNN = CornerCnnDetector(model_path=os.getenv("CORNER_CNN_MODEL_PATH"))
-        if not _CORNER_CNN.is_ready:
-            _LOGGER.info("Corner CNN unavailable: %s", _CORNER_CNN.load_error)
-    return _CORNER_CNN if _CORNER_CNN.is_ready else None
+def _get_grid_cnn() -> GridCnn | None:
+    global _GRID_CNN
+    if _GRID_CNN is None:
+        _GRID_CNN = GridCnn(model_path=os.getenv("GRID_CNN_MODEL_PATH"))
+        if not _GRID_CNN.is_ready:
+            _LOGGER.info("Grid CNN unavailable: %s", _GRID_CNN.load_error)
+    return _GRID_CNN if _GRID_CNN.is_ready else None
 
 
 @dataclass
 class GridReading:
-    recognition: Recognition
-    warped: np.ndarray  # 450x450 grid
-    detector_name: str
+    digits: DigitReading
+    warped: np.ndarray  # the grid, upright, CELL_PX per cell
+    detector_name: str = "grid_cnn"
 
 
-# Phone photos of a phone are often taken sideways with an upright EXIF
-# orientation, so the digits lie on their side and read as nonsense.
-_ROTATIONS = (cv2.ROTATE_90_COUNTERCLOCKWISE, cv2.ROTATE_90_CLOCKWISE)
 # Larger images are read at this size. Half the uploads are 12MP photos, and
 # their full-resolution copies (34 MB each in colour) were most of the memory
 # a reading took; at this size every labeled and uploaded image reads the
@@ -110,199 +101,26 @@ def fit_for_reading(image: np.ndarray) -> np.ndarray:
 
 
 def read_image(image: np.ndarray) -> GridReading | None:
-    """Detect, warp and recognize the grid; None if no grid is found.
+    """Find the grid with the Grid CNN and read its givens; None if it sees no 9x9 or 16x16 grid.
 
-    A reading that cannot be the puzzle as printed is retried on the image
-    turned a quarter either way; a turned reading is kept only if it solves
-    uniquely, which sideways digits never do by chance.
+    Where the grid is, which way up and how large come from the image alone.
+    Whether the givens have a solution is asked afterwards, by whoever solves them.
     """
+    grid_cnn = _get_grid_cnn()
     image = fit_for_reading(image)
-    reading = _read_upright(image)
-    if reading is not None and (reading.recognition.status == UNIQUE or _may_be_exact(reading)):
-        return reading
-    for rotation in _ROTATIONS:
-        turned = _read_upright(cv2.rotate(image, rotation))
-        if turned is not None and turned.recognition.status == UNIQUE:
-            return turned
-    return reading
-
-
-def _read_upright(image: np.ndarray) -> GridReading | None:
-    """Detect, warp and recognize the grid as the image stands.
-
-    A 9x9 grid is looked for first. When none reads uniquely, the quads found
-    are tried as a 16x16 grid, which is kept if it solves uniquely or if no
-    9x9 grid was found at all.
-    """
-    nine, quads = _read_9x9(image)
-    if nine is not None and nine.recognition.status == UNIQUE:
-        return nine
-    sixteen = _read_16x16(image, quads)
-    if sixteen is not None and (sixteen.recognition.status == UNIQUE or nine is None):
-        return sixteen
-    return nine
-
-
-def _read_16x16(image: np.ndarray, quads: list[tuple[np.ndarray, str]]) -> GridReading | None:
-    """Read each quad as a whole 16x16 grid or one of its 4x4 boxes, snapped to
-    the lattice; the first reading that solves uniquely, else the first found.
-
-    Faint 1px lines and letter strokes defeat (or mislead) the lattice fit on
-    some grids whose quad is already right, so each quad is also read as the
-    whole grid as it stands. That reading is kept only if it solves uniquely:
-    a quad that is no grid must not become one.
-    """
-    reader = _get_cnn16_reader()
-    if reader is None:
+    view = grid_cnn.find(image) if grid_cnn else None
+    if view is None or view.size not in (9, 16):
         return None
-    first = None
-    for corners, name in quads:
-        for cells in (16, 4):
-            lattice = snap_to_lattice(image, corners, cells, size=16)
-            if lattice is None:
-                continue
-            warped = warp_grid(image, lattice[1], CELL_PX * 16)
-            reading = GridReading(recognize(reader, warped, size=16), warped, name)
-            if reading.recognition.status == UNIQUE:
-                return reading
-            first = first or reading
-        warped = warp_grid(image, corners, CELL_PX * 16)
-        reading = GridReading(recognize(reader, warped, size=16), warped, name)
-        if reading.recognition.status == UNIQUE:
-            return reading
-    return first
+    warped = warp_grid(image, view.corners, CELL_PX * view.size)
+    return GridReading(read_digits(_get_digit_cnn(), warped, view.size), warped)
 
 
-def _read_9x9(image: np.ndarray) -> tuple[GridReading | None, list[tuple[np.ndarray, str]]]:
-    """Detect, warp and recognize a 9x9 grid; also returns the quads seen.
-
-    OpenCV and Corner CNN each solve images the other cannot (glare over the
-    lines, a plastic sleeve; grids Corner CNN mislocates), so Corner CNN's
-    corners are tried whenever OpenCV's grid does not solve. A unique solution
-    is the acceptance test, so Corner CNN skips the grid-regularity check,
-    which rejects good corners on photos with moiré. That check still decides
-    whether an unsolved Corner CNN quad counts as a grid at all. Corner CNN's
-    corners refined on a crop around its first quad are tried last: they fix
-    grids that fill a small part of a photo but misplace some others. They are
-    read even when the first quad solves: a quad a few percent off cuts the
-    digits along one edge, and the givens left can still have one solution.
-    The refined reading wins only with the same solution and more givens.
-    A Corner CNN quad that does not solve is snapped to the grid lattice
-    around it: the lattice extends past the image when a screenshot crops
-    the grid, where Corner CNN cannot put a corner.
-
-    Some published puzzles are ambiguous, so no reading of them is unique.
-    When nothing solves uniquely, a reading with solutions beats one with
-    none (certainly misread), provided it has a puzzle's worth of givens: an
-    empty or partial grid has solutions too. Otherwise a warp with regular
-    grid lines beats one without: OpenCV's fallback quad is often a single
-    cell or 3x3 box, whose blank reading leaves the uploader nothing to fix.
-    """
-    reader = _get_cnn_reader()
-
-    def read(corners: np.ndarray, name: str) -> GridReading:
-        warped = warp_grid(image, corners)
-        return GridReading(recognize(reader, warped), warped, name)
-
-    def read_corner_cnn(corners: np.ndarray) -> GridReading:
-        """Corner CNN's quad, or the grid lattice fitted around it if that reads better."""
-        reading = read(corners, "corner_cnn")
-        if reading.recognition.status == UNIQUE:
-            return reading
-        lattice = snap_to_lattice(image, corners, cells=9)
-        if lattice is None:
-            return reading
-        snapped = read(lattice[1], "corner_cnn")
-        if snapped.recognition.status == UNIQUE or _rank(snapped) > _rank(reading):
-            return snapped
-        return reading
-
-    found = None
-    quads: list[tuple[np.ndarray, str]] = []
-    detection = _OPENCV.detect(image)
-    if detection is not None:
-        quads.append((detection.corners, detection.detector_name))
-        found = read(detection.corners, detection.detector_name)
-        if found.recognition.status == UNIQUE:
-            return found, quads
-    best = _rank(found)
-
-    corner_cnn = _get_corner_cnn()
-    corners = corner_cnn.predict(image) if corner_cnn else None
-    if corner_cnn is None or corners is None:
-        return found, quads
-    quads.insert(0, (corners, "corner_cnn"))  # a whole grid more often than OpenCV's quad
-    solved = None
-    for refined in (False, True):
-        if refined:
-            corners = corner_cnn.refine(image, corners)
-            if corners is None:
-                break
-        second = read_corner_cnn(corners)
-        if second.recognition.status == UNIQUE:
-            if solved is None:
-                solved = second
-            elif (second.recognition.solution == solved.recognition.solution
-                  and second.recognition.givens > solved.recognition.givens):
-                return second, quads
-            continue
-        rank = _rank(second)
-        if rank > best:
-            found, best = second, rank
-    return solved or found, quads
-
-
-def _rank(reading: GridReading | None) -> tuple[int, int]:
-    """How worth showing an unsolved reading is; an unsolved Corner CNN quad
-    must outrank OpenCV's reading (or its absence) to replace it.
-
-    Between two warps without regular lines the one with more givens wins:
-    on a borderless or cropped grid neither quad may have them, and OpenCV's
-    is often a single cell whose blank reading leaves the uploader nothing
-    to fix.
-    """
-    if reading is None:
-        return (0, 0)
-    if _may_be_exact(reading):
-        return (2, 0)
-    if has_regular_grid_lines(cv2.cvtColor(reading.warped, cv2.COLOR_BGR2GRAY)):
-        return (1, 0)
-    return (0, reading.recognition.givens)
-
-
-def _may_be_exact(reading: GridReading) -> bool:
-    """A non-unique reading that could still be the puzzle as printed."""
-    result = reading.recognition
-    return result.status == AMBIGUOUS and result.givens >= MIN_PUZZLE_GIVENS
-
-
-def _get_cnn_reader() -> CnnDigitReader:
-    """Load the CNN reader once; CNN_* env vars override its thresholds."""
-    global _CNN_READER
-    if _CNN_READER is None:
-        overrides: dict[str, float | int] = {
-            arg: float(os.environ[env])
-            for arg, env in (
-                ("blank_threshold", "CNN_BLANK_THRESHOLD"),
-                ("digit_threshold", "CNN_DIGIT_THRESHOLD"),
-            )
-            if env in os.environ
-        }
-        if "CNN_TOPK_CANDIDATES" in os.environ:
-            overrides["top_k_candidates"] = int(os.environ["CNN_TOPK_CANDIDATES"])
-        _CNN_READER = CnnDigitReader(os.environ["CNN_MODEL_PATH"], **overrides)
-    return _CNN_READER
-
-
-def _get_cnn16_reader() -> CnnDigitReader | None:
-    """The 16x16 OCR model (blank, 1-9, A-G), or None to read 9x9 grids only."""
-    global _CNN16_READER
-    if _CNN16_READER is None:
-        path = Path(os.getenv("CNN16_MODEL_PATH", _CNN16_DEFAULT))
-        if not path.exists():
-            return None
-        _CNN16_READER = CnnDigitReader(path)
-    return _CNN16_READER
+def _get_digit_cnn() -> DigitCnn:
+    """Load the Digit CNN once."""
+    global _DIGIT_CNN
+    if _DIGIT_CNN is None:
+        _DIGIT_CNN = DigitCnn(os.environ["DIGIT_CNN_MODEL_PATH"])
+    return _DIGIT_CNN
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -310,8 +128,8 @@ async def health_check():
     """Health check endpoint."""
     return HealthResponse(
         status="healthy",
-        cnn_model_loaded=True,
-        cnn_model_version=_get_cnn_reader().model_version,
+        digit_cnn_loaded=True,
+        digit_cnn_version=_get_digit_cnn().model_version,
     )
 
 
@@ -330,10 +148,13 @@ def solve_sudoku(request: SolveRequest):
     16x16 puzzle (10-16 for the letters A-G).
     """
     grid = request.grid.cells
-    if not is_valid_grid(grid):
+    if not is_grid(grid):
+        raise HTTPException(422, "Not a 9x9 or 16x16 grid.")
+    repeated = conflicts(grid)
+    if repeated:
         return SolveResponse(
-            success=False, original=grid, solved=None, message="Invalid Sudoku grid format",
-            status="invalid",
+            success=False, original=grid, solved=None, message="Givens repeat in a row, column or box",
+            status=UNSOLVABLE, conflicts=[[r, c] for r, c in repeated],
         )
 
     # A puzzle with several solutions is still solved by each of them, but the
@@ -347,7 +168,7 @@ def solve_sudoku(request: SolveRequest):
     if solved is None:
         return SolveResponse(
             success=False, original=grid, solved=None, message="Puzzle has no solution",
-            status="no_solution",
+            status=UNSOLVABLE, conflicts=[],
         )
     # solve_unique counts an exhausted node budget as a second solution; an
     # empty list proves there is none.
@@ -355,13 +176,13 @@ def solve_sudoku(request: SolveRequest):
     if undetermined != []:
         return SolveResponse(
             success=True, original=grid, solved=solved,
-            message="Puzzle has several solutions", status="ambiguous",
+            message="Puzzle has several solutions", status=AMBIGUOUS,
             undetermined=None if undetermined is None else [[r, c] for r, c in undetermined],
         )
 
     return SolveResponse(
         success=True, original=grid, solved=solved, message="Puzzle solved successfully",
-        status="solved",
+        status=UNIQUE,
     )
 
 
@@ -376,7 +197,7 @@ def recognize_sudoku(
 ):
     """Recognize a Sudoku grid from an uploaded image.
 
-    Detects the grid, extracts cells, and runs OCR.
+    Finds the grid and reads its digits.
     Returns the recognized grid — call `/api/v1/sudoku:solve` to solve it.
     A plain `def`: FastAPI runs it in a thread pool, so recognition does not
     block the event loop.
@@ -404,25 +225,21 @@ def recognize_sudoku(
     finally:
         _RECOGNIZE_SLOTS.release()
 
-    result = reading.recognition if reading else None
+    result = reading.digits if reading else None
     if reading is None:
         return RecognizeResponse(
             success=False,
             message="Could not detect a Sudoku grid in the image.",
         )
-    message = f"Recognized {result.givens} givens"
-    if result.status == UNSOLVABLE:
-        message += " (no solution: some digits may be misread)"
+    status = solve_givens(result.grid).status
     return RecognizeResponse(
         success=True,
-        message=message,
+        message=f"Recognized {result.givens} givens",
         grid=result.grid,
         detected_image=image_to_base64(reading.warped),
         detector_name=reading.detector_name,
-        ocr_confidence=result.metadata["average_confidence"],
-        ocr_engine="cnn",
-        ocr_model_version=result.metadata["model_version"],
-        ocr_latency_ms=sum(result.timing.values()),
-        unique=result.status == UNIQUE,
-        status=result.status,
+        confidence=result.metadata["average_confidence"],
+        digit_cnn_version=result.metadata["model_version"],
+        digits_latency_ms=sum(result.timing.values()),
+        status=status,
     )

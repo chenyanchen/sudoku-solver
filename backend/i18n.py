@@ -73,7 +73,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits you corrected. "
                          "No IP address and no file name. Images are used only to improve recognition "
                          "and are never published.",
-        "footer": "Recognition: OpenCV, a grid-corner CNN and a digit CNN, running in your browser.",
+        "footer": "Recognition: a Grid CNN and a Digit CNN, running in your browser.",
         "how_link": "How the recognition works",
     },
     "zh": {
@@ -115,7 +115,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_privacy_q": "你们会保存什么？",
         "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字。不记录 IP 地址和文件名。"
                          "图片只用于改进识别，不会公开。",
-        "footer": "识别：OpenCV、网格角点 CNN 与数字 CNN，运行在你的浏览器中。",
+        "footer": "识别：Grid CNN 与 Digit CNN，运行在你的浏览器中。",
         "how_link": "识别是怎么做的",
     },
 }
@@ -137,7 +137,7 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "ambiguous": "These digits have more than one solution; this is one of them. The {count} hatched cells differ between solutions, so your app may expect other values there; the rest are certain. If a digit was missed, add it and solve again.",
         "ambiguousUnknown": "These digits have more than one solution; this is one of them, and your app may expect another. If a digit was missed, add it and solve again.",
         "undeterminedCell": "Differs between solutions",
-        "invalid": "Some digits repeat in a row, column or box. Check them against your image.",
+        "conflicts": "The digits in red repeat in a row, column or box. Check them against your image.",
         "network": "Could not reach the server: {error}",
         "cell": "Row {row}, column {col}",
         "manualTitle": "Your puzzle",
@@ -169,7 +169,7 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "ambiguous": "这些数字不止一个解，这里显示其中一个。画斜线的 {count} 格在不同解中取值不同，你的 App 可能要求别的数字；其余格子是确定的。如有漏读的数字，补上后再求解。",
         "ambiguousUnknown": "这些数字不止一个解，这里显示其中一个，你的 App 可能要求别的数字。如有漏读的数字，补上后再求解。",
         "undeterminedCell": "不同解中取值不同",
-        "invalid": "有数字在同一行、列或宫里重复了，请对照原图检查。",
+        "conflicts": "标红的数字在同一行、列或宫里重复了，请对照原图检查。",
         "network": "无法连接服务器：{error}",
         "cell": "第 {row} 行，第 {col} 列",
         "manualTitle": "你的题目",
@@ -251,14 +251,13 @@ ARTICLE_TEXT: dict[str, dict[str, dict[str, str]]] = {
     "how-it-works": {
         "en": {
             "title": "How a Photo Becomes a Solved Sudoku – Sudoku Solver",
-            "description": "Grid detection with OpenCV and a corner-heatmap CNN, a 38K-parameter digit CNN, "
-                           "and the unique solution as the acceptance test: how Sudoku Solver reads photos "
-                           "and screenshots.",
+            "description": "A Grid CNN finds the grid, a 38K-parameter Digit CNN reads its cells, and only "
+                           "then does the solver look at them: how Sudoku Solver reads photos and screenshots.",
             "back": "Solve a Sudoku",
         },
         "zh": {
             "title": "一张照片如何变成解好的数独 – 数独求解器",
-            "description": "OpenCV 与角点热力图 CNN 找网格，3.8 万参数的数字 CNN 读数字，用唯一解作为验收标准："
+            "description": "Grid CNN 找网格，3.8 万参数的 Digit CNN 读数字，读完才交给求解器："
                            "数独求解器是怎样识别照片和截图的。",
             "back": "去解一道数独",
         },

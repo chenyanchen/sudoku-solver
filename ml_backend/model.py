@@ -9,14 +9,14 @@ from label_studio_ml.model import LabelStudioMLBase
 from .config import (
     REPO_ROOT,
     current_release_versions,
-    get_cnn,
-    get_corner_cnn,
+    get_digit_cnn,
+    get_grid_cnn,
     get_ls_access_token,
     get_ls_url,
     validate_backend_model_env,
 )
-from .fitters import fit_corners, fit_ocr
-from .predictors import load_task_image, predict_corners, predict_ocr
+from .fitters import fit_corners, fit_digits
+from .predictors import load_task_image, predict_corners, predict_digits
 from .schema import is_keypoints_project
 
 logger = logging.getLogger("ml_backend")
@@ -27,15 +27,15 @@ class SudokuMLBackend(LabelStudioMLBase):
         super().__init__(**kwargs)
         validate_backend_model_env()
         self.repo_root = REPO_ROOT
-        self.corner_cnn = get_corner_cnn()
-        self.cnn = get_cnn()
+        self.grid_cnn = get_grid_cnn()
+        self.digit_cnn = get_digit_cnn()
         self.model_version = self._compute_model_version()
 
     def _compute_model_version(self) -> str:
-        cnn_version, corner_version = current_release_versions()
+        digit_cnn_version, corner_version = current_release_versions()
         if is_keypoints_project(self.parsed_label_config):
             return corner_version
-        return f"{cnn_version}+{corner_version}"
+        return f"{digit_cnn_version}+{corner_version}"
 
     def predict(self, tasks, **kwargs):
         ls_url = self.hostname or get_ls_url()
@@ -50,10 +50,10 @@ class SudokuMLBackend(LabelStudioMLBase):
                 continue
 
             if is_keypoints_project(self.parsed_label_config):
-                result, score = predict_corners(image, self.parsed_label_config, self.corner_cnn)
+                result, score = predict_corners(image, self.parsed_label_config, self.grid_cnn)
             else:
-                result, score = predict_ocr(
-                    image, self.parsed_label_config, self.corner_cnn, self.cnn
+                result, score = predict_digits(
+                    image, self.parsed_label_config, self.grid_cnn, self.digit_cnn
                 )
             predictions.append({"result": result, "score": score})
 
@@ -105,7 +105,7 @@ class SudokuMLBackend(LabelStudioMLBase):
         if is_keypoints_project(self.parsed_label_config):
             result = fit_corners(annotation, task, self.parsed_label_config, self.repo_root)
         else:
-            result = fit_ocr(annotation, task, self.parsed_label_config, self.repo_root)
+            result = fit_digits(annotation, task, self.parsed_label_config, self.repo_root)
 
         logger.info("fit: event=%s result=%s", event or "manual", result)
         return result

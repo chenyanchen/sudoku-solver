@@ -12,7 +12,6 @@ from backend.cv.grid_detector import (
 )
 from backend.cv.cell_extractor import (
     extract_cells,
-    clean_cell,
 )
 
 
@@ -87,15 +86,6 @@ class TestCellExtractor:
         assert len(cells) == 81
         # Each cell should be 48x48 (50 - 2 for borders)
         assert all(cell.shape == (48, 48, 3) for cell in cells if cell.size > 0)
-
-    def test_clean_cell(self):
-        """Test cleaning a cell image."""
-        cell = np.ones((48, 48, 3), dtype=np.uint8) * 200
-
-        cleaned = clean_cell(cell)
-
-        assert cleaned.shape == (48, 48)
-        assert cleaned.dtype == np.uint8
 
 
 class TestHasRegularGridLines:

@@ -12,11 +12,12 @@ from typing import Any, Optional
 import cv2
 import numpy as np
 
-from backend.ocr.cnn_digit_reader import CnnDigitReader
-from backend.ocr.pipeline import Recognition, recognize
+from backend.cv.digit_cnn import DigitCnn
+from backend.cv.digits import DigitReading, read_digits
+from backend.solver.backtracking import Solved, solve_givens
 
 # Downscale frames wider than this before detection.  Detection only needs
-# to find grid corners; OCR always re-warps from the original full-res frame.
+# to find grid corners; the digits are always re-warped from the original full-res frame.
 _MAX_DETECT_WIDTH = 1280
 
 from .detector import detect_candidates_in_regions, detect_candidates_with_corners
@@ -85,7 +86,7 @@ def run_monitor(config: MonitorConfig) -> int:
     # FIX #2: worker crash triggers app exit instead of zombie overlay.
     signals.error_signal.connect(app.quit)
 
-    reader = CnnDigitReader(model_path=config.model_path)
+    reader = DigitCnn(model_path=config.model_path)
 
     stop_event = threading.Event()
     app.aboutToQuit.connect(stop_event.set)
@@ -152,7 +153,7 @@ def _match_qt_screen(
 
 def _capture_loop(
     config: MonitorConfig,
-    reader: CnnDigitReader,
+    reader: DigitCnn,
     signals: Any,
     stop_event: threading.Event,
     mss: Any,
@@ -314,14 +315,14 @@ def _capture_loop(
 
             stable = tracker.on_grid(sel_sig, sel_bbox, config)
             state = "stable" if stable >= config.stable_frames else "active"
-            # A cache hit spent no OCR/solve time this frame.
+            # A cache hit spent no digit/solve time this frame.
             timing = {} if sel_payload["_solve_cache_hit"] else sel_payload["_timing"]
 
             telemetry_ring.push(FrameTelemetry(
                 fps=target_fps,
                 capture_ms=capture_ms,
-                detect_ms=pipeline_ms - timing.get("ocr_ms", 0.0) - timing.get("solve_ms", 0.0),
-                ocr_ms=timing.get("ocr_ms", 0.0),
+                detect_ms=pipeline_ms - timing.get("digits_ms", 0.0) - timing.get("solve_ms", 0.0),
+                digits_ms=timing.get("digits_ms", 0.0),
                 solve_ms=timing.get("solve_ms", 0.0),
                 detect_cache_hit=sel_payload.get("_detect_cache_hit", False),
                 solve_cache_hit=sel_payload.get("_solve_cache_hit", False),
@@ -346,7 +347,7 @@ def _capture_loop(
                 _sleep_until_next(loop_start, target_fps, stop_event)
                 continue
 
-            # Debounce hint count changes to suppress OCR flicker.
+            # Debounce hint count changes to suppress flicker of the digits.
             cur_hint_count = len(hint_cells)
             if cur_hint_count != last_hint_count:
                 hint_count_streak += 1
@@ -418,7 +419,7 @@ def _diff_frame(
 def _detection_frames(frame_bgra: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
     """Return (full-res BGR, detection frame, downscale).
 
-    Detection runs on a downscaled frame; OCR re-warps from the full-res one.
+    Detection runs on a downscaled frame; the digits are re-warped from the full-res one.
     """
     frame_bgr = cv2.cvtColor(frame_bgra, cv2.COLOR_BGRA2BGR)
     if frame_bgr.shape[1] <= _MAX_DETECT_WIDTH:
@@ -428,14 +429,14 @@ def _detection_frames(frame_bgra: np.ndarray) -> tuple[np.ndarray, np.ndarray, f
     return frame_bgr, detect_frame, ds
 
 
-def _payload(result: Recognition, min_givens: int) -> Optional[dict[str, Any]]:
-    """Overlay payload for a unique reading, else None."""
-    if result.solution is None or result.givens < min_givens or not result.hints:
+def _payload(result: DigitReading, solved: Solved, min_givens: int) -> Optional[dict[str, Any]]:
+    """Overlay payload for a unique puzzle, else None."""
+    if solved.solution is None or result.givens < min_givens or not solved.hints:
         return None
     return {
         "original_grid": result.grid,
-        "solved_grid": result.solution,
-        "hints": result.hints,
+        "solved_grid": solved.solution,
+        "hints": solved.hints,
         "givens": result.givens,
         "metadata": result.metadata,
         "_timing": result.timing,
@@ -445,7 +446,7 @@ def _payload(result: Recognition, min_givens: int) -> Optional[dict[str, Any]]:
 def _select_best_candidate(
     frames: list[tuple[int, np.ndarray, np.ndarray, np.ndarray, list, float]],
     config: MonitorConfig,
-    reader: CnnDigitReader,
+    reader: DigitCnn,
     detect_cache: LruCache,
     solve_cache: LruCache,
     monitor_meta: dict[int, dict[str, Any]],
@@ -453,7 +454,7 @@ def _select_best_candidate(
 ) -> Optional[tuple]:
     """Find the best solvable grid across all monitors/frames.
 
-    OCR + solve results are cached by the warped grid's visual signature.
+    Digits and solution are cached by the warped grid's visual signature.
 
     Returns a tuple of (corners, signature, bbox, payload,
     monitor_id, logical_offset, capture_to_logical_scale) or None.
@@ -496,20 +497,23 @@ def _select_best_candidate(
                 corners = corners / downscale
                 bbox = bbox_from_corners(corners)
 
-            # Re-warp from the original full-res frame for OCR quality.
+            # Re-warp from the original full-res frame for legible digits.
             warped = _rewarp_from_original(original_bgr, corners)
 
-            # Visual hash cache: skip OCR when the warped grid looks the same.
+            # Visual hash cache: skip the Digit CNN when the warped grid looks the same.
             raw_sig = grid_signature(warped)
             cached = solve_cache.get(raw_sig)
             solve_hit = cached is not None
             if cached is None:
-                result = recognize(reader, warped)
-                payload = _payload(result, config.min_givens)
+                result = read_digits(reader, warped)
+                solve_start = time.perf_counter()
+                solved = solve_givens(result.grid)
+                result.timing["solve_ms"] = (time.perf_counter() - solve_start) * 1000.0
+                payload = _payload(result, solved, config.min_givens)
                 if payload is None and sum(result.timing.values()) > 500:
                     LOGGER.warning(
                         "slow failed recognition: %.0fms status=%s givens=%d",
-                        sum(result.timing.values()), result.status, result.givens,
+                        sum(result.timing.values()), solved.status, result.givens,
                     )
                 solve_cache.put(raw_sig, {"payload": payload})
             else:

@@ -1,6 +1,7 @@
-"""Train the 9x9 OCR CNN or Corner CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train the Digit CNN or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
 
-One command: create a runtime, clone the pushed HEAD, pull training images from
+One command: create a runtime, clone HEAD (commits that are not on GitHub go
+along as a git bundle, so nothing has to be pushed), pull training images from
 the data lake (scripts/sync_data.py), train N random seeds, export each, download everything to
 data/assets/runs/<tag>/ and stop the runtime (always, even on failure or
 Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
@@ -13,7 +14,7 @@ and the models with it.
 
 Needs:
     - Colab CLI (`uv tool install google-colab-cli`), authenticated.
-    - HEAD committed and pushed (the VM clones it from GitHub).
+    - HEAD committed, and its images and synthetic data pushed to the data lake.
     - HF_TOKEN from the environment, else from the macOS keychain (sync_data.py).
       It reaches the VM as an uploaded 0600 file, never as code: `colab exec`
       writes the code it runs (and `--env` values) to its local history log.
@@ -21,10 +22,10 @@ Needs:
 Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
-    uv run python scripts/colab_train.py --model corner --version 4.3.0
+    uv run python scripts/colab_train.py --model grid-cnn --version 4.3.0
 
 Then release one run that passed the gate:
-    uv run --extra ml python scripts/release_model.py {cnn,corner-cnn} --version <YYYYMMDD.N> --run-id <id>
+    uv run --extra ml python scripts/release_model.py {digit-cnn,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
 """
 
 from __future__ import annotations
@@ -54,14 +55,15 @@ from scripts.sync_data import hf_token  # noqa: E402
 REPO_URL = "https://github.com/chenyanchen/sudoku-solver.git"
 REMOTE_REPO = "/content/sudoku-solver"
 REMOTE_OUT = "/content/out"
-# Colab images ship torch with CUDA; these are the rest of the `ml` extra the
-# OCR path needs (ultralytics/optuna/lightning are not used by train_cnn_ocr.py).
+# Colab images ship torch with CUDA; these are the rest of the `ml` extra that
+# training needs (ultralytics/optuna/lightning are not used by train_digit_cnn.py).
 REMOTE_DEPS = "huggingface_hub>=1.0 timm mlflow onnx onnxslim onnxscript onnxruntime opencv-python-headless"
 RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
-SYNTH_CORNER = "assets/synth_corner_v3"  # scripts/synth_corner_data.py output, under data/ and in the data lake
+SYNTH_16 = "assets/synth_16x16"
+SYNTH_GRID = "assets/synth_corner_v5"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
 @dataclass(frozen=True)
@@ -74,17 +76,20 @@ class Kind:
     epochs: int
     patience: int
     val_ratio: float
-    splits: tuple[str, ...] = ("train",)
+    splits: tuple[str, ...]
 
 
 KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
-    "ocr": Kind("sudoku-cnn-ocr", "scripts/train_cnn_ocr.py --corner-jitter-copies 3",
-                "scripts/export_cnn_onnx.py", "CNN_MODEL_PATH", "cnn", 60, 20, 0.05),
-    "corner": Kind("sudoku-corner-cnn",
-                   f"scripts/train_corner_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_CORNER}",
-                   "scripts/export_corner_cnn_onnx.py", "CORNER_CNN_MODEL_PATH", "corner-cnn", 80, 80, 0.1,
-                   ("train", SYNTH_CORNER)),
+    # It learns from real 9x9 grids, and the letters from synthetic 16x16 ones (scripts/synth_16x16_grids.py).
+    "digit-cnn": Kind("sudoku-digit-cnn",
+                      f"scripts/train_digit_cnn.py --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
+                      "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05,
+                      ("train", SYNTH_16)),
+    "grid-cnn": Kind("sudoku-grid-cnn",
+                       f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
+                       "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
+                       ("train", SYNTH_GRID)),
 }
 
 
@@ -106,8 +111,9 @@ def colab_bin() -> str:
 class Runtime:
     """A Colab CLI session; `sh` runs bash on the VM and fails on a nonzero exit."""
 
-    def __init__(self, name: str, gpu: str):
+    def __init__(self, name: str, gpu: str, high_mem: bool):
         self.colab = colab_bin()
+        self.high_mem = high_mem
         self.name = name
         self.gpu = gpu
 
@@ -125,7 +131,7 @@ class Runtime:
     def create(self) -> None:
         log(f"creating runtime {self.name} ({self.gpu})")
         accel = [] if self.gpu.upper() == "CPU" else ["--gpu", self.gpu]
-        self.cli("new", "-s", self.name, *accel)
+        self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []))
         # Colab CLI 0.8.0: the first exec on a fresh runtime can hang forever when
         # its kernel start times out and retries (the retry's websocket is never
         # read). Warm the kernel with short, watched execs until one returns.
@@ -177,11 +183,26 @@ class Runtime:
         self.cli("download", "-s", self.name, remote, str(local), timeout=900)
 
 
+def bundle_unpushed(path: Path) -> bool:
+    """Write the commits of HEAD that no branch on origin has to `path`; False if there are none."""
+    if git("rev-list", "--count", "HEAD", "--not", "--remotes=origin") == "0":
+        return False
+    git("bundle", "create", "-q", str(path), "HEAD", "--not", "--remotes=origin")
+    return True
+
+
 def setup(rt: Runtime, sha: str, token: str, kind: Kind) -> None:
     log(f"cloning {sha[:7]} and installing deps")
+    fetch = ""
+    with tempfile.TemporaryDirectory() as tmp:
+        bundle = Path(tmp) / "head.bundle"
+        if bundle_unpushed(bundle):
+            log("sending the commits that are not on GitHub")
+            rt.upload(bundle, "/content/head.bundle")
+            fetch = " git fetch -q /content/head.bundle HEAD;"
     rt.sh(
         "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
-        f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO}; git checkout -q {sha};"
+        f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO};{fetch} git checkout -q {sha};"
         f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1"
     )
     with tempfile.NamedTemporaryFile("w", delete=False, prefix="hfenv-") as f:
@@ -214,7 +235,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
         f"  PYTHONUNBUFFERED=1 python {kind.train}"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --val-ratio {args.val_ratio} --seed $SEED"
+        f" --val-ratio {args.val_ratio} --seed $SEED{f' --arch {shlex.quote(args.arch)}' if args.arch else ''}"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -250,7 +271,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             status = rt.sh(
                 "cat /content/logs/progress.txt;"
                 " for f in /content/logs/train_*.log; do"
-                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-80; done; true',
+                ' grep -E "^epoch=" "$f" 2>/dev/null | tail -1 | cut -c1-240; done; true',
                 quiet=True,
                 timeout=180,
             )
@@ -291,16 +312,16 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
     """The strict release gate on every exported seed, all at once."""
     log("running the strict release gate on each seed")
     running = {}
-    ocr = REPO_ROOT / "models" / "releases" / "sudoku_digit_cnn.onnx"
+    released = REPO_ROOT / "models" / "releases" / "sudoku_digit_cnn.onnx"
     for seed in seeds:
         model = out_dir / f"seed{seed}.onnx"
         if model.exists():
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
                 running[seed] = subprocess.Popen(
-                    [sys.executable, "scripts/eval_cnn_ocr.py", "--strict",
-                     "--cnn-model", str(model if kind.model_env == "CNN_MODEL_PATH" else ocr),
+                    [sys.executable, "scripts/eval_recognition.py", "--strict",
+                     "--digit-cnn", str(released if kind.release == "grid-cnn" else model),
                      "--output-json", str(out_dir / f"seed{seed}_gate.json")],
-                    cwd=REPO_ROOT, env={**os.environ, "CNN_MODEL_PATH": str(ocr), kind.model_env: str(model)},
+                    cwd=REPO_ROOT, env={**os.environ, "DIGIT_CNN_MODEL_PATH": str(released), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
                 )
     for seed, process in running.items():
@@ -345,15 +366,15 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
     progress = (out_dir / "progress.txt").read_text() if (out_dir / "progress.txt").exists() else ""
     wall = dict(re.findall(r"END seed=(\d+) rc=\d+ wall_s=(\d+)", progress))
     print()
-    print(f"{'seed':>7} {'run_id':32} {'epochs':>6} {'best':>9} {'epoch_s':>7} {'wall_s':>6}  gate (pipeline/grid/fp_blank/missed givens)")
+    print(f"{'seed':>7} {'run_id':32} {'epochs':>6} {'best':>9} {'epoch_s':>7} {'wall_s':>6}  gate (images read exactly / digits in blanks / missed givens)")
     for seed in map(str, seeds):
         run = runs.get(seed)
         gate_path = out_dir / f"seed{seed}_gate.json"
         result = "no result"
         if gate_path.exists():
-            g = json.loads(gate_path.read_text())["cnn"]
-            ok = g["pipeline_exact"] == g["images"]
-            result = (f"{'PASS' if ok else 'FAIL'} {g['pipeline_exact']}/{g['images']} grid {g['grid_exact']}"
+            g = json.loads(gate_path.read_text())["aggregate"]
+            ok = g["grid_exact"] == g["images"]
+            result = (f"{'PASS' if ok else 'FAIL'} {g['grid_exact']}/{g['images']}"
                       f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
         if run is None:
             print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {result}")
@@ -370,16 +391,20 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train a model on a Colab runtime created by the Colab CLI.")
-    parser.add_argument("--model", choices=KINDS, default="ocr")
+    parser.add_argument("--model", choices=KINDS, default="digit-cnn")
     parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
-    parser.add_argument("--parallel", type=int, default=2,
-                        help="Seeds trained at once; on a T4 VM (2 vCPUs) two give the most epochs an hour")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (ocr), 80 (corner)")
-    parser.add_argument("--patience", type=int, help="Default: 20 (ocr), 80 (corner)")
+    parser.add_argument("--high-mem", action=argparse.BooleanOptionalAction, default=True,
+                        help="8 vCPUs and 50 GB: loading the images is the bottleneck, and two Grid CNN seeds"
+                        " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
+    parser.add_argument("--parallel", type=int, default=3,
+                        help="Seeds trained at once; use 1 or 2 with --no-high-mem")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (grid-cnn)")
+    parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (ocr), 0.1 (corner)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (grid-cnn)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, grid_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()
@@ -391,18 +416,16 @@ def main() -> int:
     if Path.cwd().resolve() != REPO_ROOT:
         raise SystemExit(f"Run from the repo root ({REPO_ROOT}).")
     if git("status", "--porcelain", "--untracked-files=no"):
-        raise SystemExit("Uncommitted changes: the VM trains the pushed HEAD, so commit and push first.")
+        raise SystemExit("Uncommitted changes: the VM trains HEAD, so commit first.")
     sha = git("rev-parse", "HEAD")
     git("fetch", "-q", "origin")
-    if not git("branch", "-r", "--contains", sha):
-        raise SystemExit(f"HEAD {sha[:7]} is not on origin; push it first (the VM clones from GitHub).")
     token = hf_token()
     seeds = random.SystemRandom().sample(range(10**6), args.seeds)
     tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
     out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
     log(f"seeds {seeds}; artifacts -> {out_dir.relative_to(REPO_ROOT)}")
 
-    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu)
+    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu, args.high_mem)
     started = time.time()
     try:
         rt.create()

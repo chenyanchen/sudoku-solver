@@ -9,11 +9,13 @@ import pytest
 
 from scripts import release_model
 
+BOTH_SIZES = ["data/labels/sudoku_labels.json", "data/labels/sudoku16_labels.json"]
+
 
 def test_main_requires_explicit_run_id(monkeypatch):
     monkeypatch.setattr(
         "sys.argv",
-        ["release_model.py", "cnn", "--version", "20260331.4"],
+        ["release_model.py", "digit-cnn", "--version", "20260331.4"],
     )
 
     with pytest.raises(SystemExit) as excinfo:
@@ -25,7 +27,7 @@ def test_main_requires_explicit_run_id(monkeypatch):
 def test_main_passes_explicit_run_id_to_cnn_release(monkeypatch):
     captured: dict[str, object] = {}
 
-    def fake_release_cnn(run_id: str, release_version: str, release_git: dict, kind: str = "cnn") -> int:
+    def fake_release_digit_cnn(run_id: str, release_version: str, release_git: dict) -> int:
         captured["run_id"] = run_id
         captured["release_version"] = release_version
         captured["release_git"] = release_git
@@ -35,14 +37,14 @@ def test_main_passes_explicit_run_id_to_cnn_release(monkeypatch):
         "sys.argv",
         [
             "release_model.py",
-            "cnn",
+            "digit-cnn",
             "--version",
             "20260331.4",
             "--run-id",
             "run-123",
         ],
     )
-    monkeypatch.setattr(release_model, "release_cnn", fake_release_cnn)
+    monkeypatch.setattr(release_model, "release_digit_cnn", fake_release_digit_cnn)
     monkeypatch.setattr(release_model, "git_state", lambda allow_dirty: ({"git_commit": "abc"}, ""))
 
     assert release_model.main() == 0
@@ -79,19 +81,18 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
     def execute(command, **kwargs):
         if "--checkpoint" in command:
             artifact.write_bytes(b"new")
-            artifact.with_suffix(".meta.json").write_text(json.dumps({"class_values": list(range(10)), "input_size": 48}))
+            artifact.with_suffix(".meta.json").write_text(json.dumps({"class_values": list(range(10))}))
         elif command[1].endswith("compare_recognizer.py"):  # the browser's reading, after the gate
-            assert kwargs["env"]["CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
+            assert kwargs["env"]["DIGIT_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
             compared.append(command)
         else:
-            assert "--strict" in command and "--image-pattern" not in command  # every label
-            assert kwargs["env"]["CNN_MODEL_PATH"] == str(artifact)
+            assert "--strict" in command and not {"--image-pattern", "--labels"} & set(command)  # every label
+            assert kwargs["env"]["DIGIT_CNN_MODEL_PATH"] == str(artifact)
             assert canonical.resolve() == old
             if not gate_passes:
                 raise subprocess.CalledProcessError(1, command)
-            Path(command[command.index("--output-json") + 1]).write_text(json.dumps({"cnn": {
-                "pipeline_exact": 16, "solution_exact": 16, "grid_exact": 15,
-                "false_positive_blank": 1, "images": 16,
+            Path(command[command.index("--output-json") + 1]).write_text(json.dumps({"aggregate": {
+                "grid_exact": 16, "false_positive_blank": 0, "images": 16,
             }}))
         return SimpleNamespace(returncode=0)
 
@@ -99,10 +100,10 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
     monkeypatch.setattr(release_model.subprocess, "run", execute)
     if not gate_passes:
         with pytest.raises(subprocess.CalledProcessError):
-            release_model.release_cnn("run", "20260922.1", {})
+            release_model.release_digit_cnn("run", "20260922.1", {})
         assert canonical.resolve() == old
     else:
-        release_model.release_cnn("run", "20260922.1", {"git_commit": "d00d", "git_dirty": "false"})
+        release_model.release_digit_cnn("run", "20260922.1", {"git_commit": "d00d", "git_dirty": "false"})
         assert canonical.resolve() == artifact and len(compared) == 1
         assert not old.exists()  # only the current release stays in the tree
         metadata = json.loads(artifact.with_suffix(".meta.json").read_text())
@@ -115,8 +116,49 @@ def test_cnn_release_checks_photos_before_changing_canonical(tmp_path, monkeypat
         assert metadata["training_params"]["seed"] == "42"
         assert metadata["val_images"] == ["b.jpg"]
         assert metadata["release_git_commit"] == "d00d"
-        assert metadata["release_gate"]["pipeline_exact"] == 16
-        assert metadata["release_gate"]["labels"] == "data/labels/sudoku_labels.json"
+        assert metadata["release_gate"] == {
+            "labels": BOTH_SIZES, "grid_exact": 16, "false_positive_blank": 0, "total": 16,
+        }
+
+
+@pytest.mark.parametrize("failing", [None, "eval_recognition.py", "compare_recognizer.py"])
+def test_grid_cnn_release_must_read_every_labeled_image(tmp_path, monkeypatch, failing):
+    canonical, old = tmp_path / "sudoku_grid_cnn.onnx", tmp_path / "previous.onnx"
+    old.write_bytes(b"old")
+    canonical.symlink_to(old.name)
+    artifact = tmp_path / "sudoku_grid_cnn_20260922.1.onnx"
+    run = SimpleNamespace(
+        info=SimpleNamespace(run_id="run", experiment_id="exp"),
+        data=SimpleNamespace(params={"version": "5.0.0"}, tags={}, metrics={"warp_iou": 0.99}),
+    )
+    monkeypatch.setattr(release_model, "MlflowClient", lambda: SimpleNamespace(
+        get_run=lambda _: run,
+        list_artifacts=lambda _: [SimpleNamespace(path="model.pt")],
+        download_artifacts=lambda *_: "model.pt",
+    ))
+    monkeypatch.setattr(release_model, "RELEASES_DIR", tmp_path)
+
+    def execute(command, **kwargs):
+        if "--checkpoint" in command:
+            artifact.write_bytes(b"new")
+            return SimpleNamespace(returncode=0)
+        assert kwargs["env"]["GRID_CNN_MODEL_PATH"] == str(artifact) and canonical.resolve() == old
+        assert "--labels" not in command  # every label
+        if Path(command[1]).name == failing:
+            raise subprocess.CalledProcessError(1, command)
+        if "--output-json" in command:
+            Path(command[command.index("--output-json") + 1]).write_text(json.dumps(
+                {"aggregate": {"grid_exact": 3, "false_positive_blank": 0, "images": 3}}))
+
+    monkeypatch.setattr(release_model.subprocess, "run", execute)
+    if failing:
+        with pytest.raises(subprocess.CalledProcessError):
+            release_model.release_grid_cnn("run", "20260922.1", {})
+        assert canonical.resolve() == old
+        return
+    release_model.release_grid_cnn("run", "20260922.1", {})
+    assert canonical.resolve() == artifact and not old.exists()
+    assert json.loads(artifact.with_suffix(".meta.json").read_text())["release_gate"]["labels"] == BOTH_SIZES
 
 
 def test_released_files_contain_no_local_paths():

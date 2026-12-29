@@ -1,7 +1,7 @@
 // Cloudflare Worker API for Sudoku Solver (browser-recognition architecture).
 // Stores readings/corrections/rescores in D1 and deduplicated upload images in R2.
 
-import { isValidGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
+import { conflicts, isGrid, solve, solveUnique, undeterminedCells, type Grid } from '../../recognizer/src/solver.ts';
 import {
   addCorrection,
   addReading,
@@ -25,7 +25,7 @@ export interface Env {
 }
 
 const VALID_STATUSES = new Set(['unique', 'ambiguous', 'unsolvable']);
-const VALID_DETECTORS = new Set(['opencv', 'corner_cnn']);
+const VALID_DETECTORS = new Set(['grid_cnn', 'corner_cnn', 'opencv']); // the last two from pages loaded before a deploy
 
 function corsHeaders(request: Request, env: Env): Record<string, string> {
   const origin = request.headers.get('Origin');
@@ -58,14 +58,17 @@ function json(data: unknown, status: number, cors: Record<string, string>): Resp
 
 function handleSolve(body: unknown, cors: Record<string, string>): Response {
   const grid = (body as { grid?: { cells?: unknown } } | null)?.grid?.cells;
-  if (!isValidGrid(grid)) {
+  if (!isGrid(grid)) return json({ detail: 'Not a 9x9 or 16x16 grid.' }, 422, cors);
+  const repeated = conflicts(grid);
+  if (repeated.length) {
     return json(
       {
         success: false,
-        original: Array.isArray(grid) ? grid : [],
+        original: grid,
         solved: null,
-        message: 'Invalid Sudoku grid format',
-        status: 'invalid',
+        message: 'Givens repeat in a row, column or box',
+        status: 'unsolvable',
+        conflicts: repeated,
       },
       200,
       cors,
@@ -75,7 +78,7 @@ function handleSolve(body: unknown, cors: Record<string, string>): Response {
   const solved = unique ?? solve(grid);
   if (!solved) {
     return json(
-      { success: false, original: grid, solved: null, message: 'Puzzle has no solution', status: 'no_solution' },
+      { success: false, original: grid, solved: null, message: 'Puzzle has no solution', status: 'unsolvable', conflicts: [] },
       200,
       cors,
     );
@@ -96,7 +99,7 @@ function handleSolve(body: unknown, cors: Record<string, string>): Response {
     );
   }
   return json(
-    { success: true, original: grid, solved, message: 'Puzzle solved successfully', status: 'solved' },
+    { success: true, original: grid, solved, message: 'Puzzle solved successfully', status: 'unique' },
     200,
     cors,
   );
@@ -147,7 +150,7 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
   }
   let grid: Grid | null = null;
   if (meta.grid != null) {
-    // Allow unsolvable grids (which may contain repeated digits misread by OCR) as long as shape & range match.
+    // Allow unsolvable grids (which may contain repeated digits misread) as long as shape & range match.
     if (!isShapeValidGrid(meta.grid)) {
       return json({ detail: 'Invalid grid shape' }, 422, cors);
     }
@@ -197,7 +200,8 @@ async function handleFeedback(request: Request, env: Env, cors: Record<string, s
   }
   const token = typeof body?.token === 'string' ? body.token : '';
   const grid = body?.grid?.cells;
-  if (!token || !isValidGrid(grid)) {
+  // What the image shows counts: a player's mistake may repeat a digit.
+  if (!token || !isGrid(grid)) {
     return json({ detail: 'Invalid Sudoku grid' }, 422, cors);
   }
   const stored = await addCorrection(env.DB, token, grid);

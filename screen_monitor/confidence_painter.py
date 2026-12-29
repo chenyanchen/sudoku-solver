@@ -1,4 +1,4 @@
-"""OCR confidence heatmap painter for the debug overlay."""
+"""Digit confidence heatmap painter for the debug overlay."""
 
 from __future__ import annotations
 
@@ -28,7 +28,7 @@ def paint_confidence_grid(
     offset_x: int = 0,
     offset_y: int = 0,
 ) -> None:
-    """Draw a small coloured rectangle for each cell based on OCR confidence."""
+    """Draw a small coloured rectangle for each cell based on its digit's confidence."""
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QColor
 

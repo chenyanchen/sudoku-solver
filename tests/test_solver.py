@@ -1,6 +1,6 @@
 """Tests for Sudoku solver."""
 
-from backend.solver.backtracking import SudokuSolver, solve, is_valid_grid
+from backend.solver.backtracking import UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_valid_grid, solve, solve_givens
 
 
 class TestSudokuSolver:
@@ -235,3 +235,18 @@ def test_16x16_boxes_are_4x4():
     assert not is_valid_grid(grid)
     grid[3][3], grid[4][4] = 0, 16  # next box
     assert is_valid_grid(grid)
+
+
+def test_the_solver_says_what_it_thinks_of_givens_and_leaves_them():
+    unique = solve_givens(PUZZLE_16)
+    assert unique.status == UNIQUE and unique.givens is PUZZLE_16
+    assert len(unique.hints) == sum(value == 0 for row in PUZZLE_16 for value in row)
+
+    ambiguous = solve_givens(AMBIGUOUS)
+    assert (ambiguous.status, ambiguous.solution, ambiguous.hints) == ("ambiguous", None, [])
+
+    clash = [row[:] for row in PUZZLE_16]
+    clash[0][0] = clash[0][3]
+    assert solve_givens(clash).status == UNSOLVABLE
+    assert (0, 0) in conflicts(clash) and (0, 3) in conflicts(clash)
+    assert conflicts(PUZZLE_16) == []

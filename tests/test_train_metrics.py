@@ -13,7 +13,7 @@ def _import_torch():
 
 def test_compute_metrics_returns_extended_keys():
     torch = _import_torch()
-    from scripts.train_cnn_ocr import compute_metrics
+    from scripts.train_digit_cnn import compute_metrics
 
     # Simulate 20 samples: labels 0..9 repeated twice, perfect predictions.
     labels = torch.tensor([i % 10 for i in range(20)])
@@ -55,7 +55,7 @@ def test_compute_metrics_returns_extended_keys():
 
 def test_compute_metrics_imperfect_predictions():
     torch = _import_torch()
-    from scripts.train_cnn_ocr import compute_metrics
+    from scripts.train_digit_cnn import compute_metrics
 
     # All predictions are class 1 (everything predicted as "1").
     labels = torch.tensor([0, 1, 2, 3])

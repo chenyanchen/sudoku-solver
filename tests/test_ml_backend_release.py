@@ -16,10 +16,10 @@ def _release(path, version):
 
 
 def test_validate_backend_model_env_requires_explicit_paths(monkeypatch):
-    monkeypatch.delenv("CNN_MODEL_PATH", raising=False)
-    monkeypatch.delenv("CORNER_CNN_MODEL", raising=False)
+    monkeypatch.delenv("DIGIT_CNN_MODEL_PATH", raising=False)
+    monkeypatch.delenv("GRID_CNN_MODEL_PATH", raising=False)
 
-    with pytest.raises(RuntimeError, match="CNN_MODEL_PATH, CORNER_CNN_MODEL"):
+    with pytest.raises(RuntimeError, match="DIGIT_CNN_MODEL_PATH, GRID_CNN_MODEL_PATH"):
         config.validate_backend_model_env()
 
 
@@ -27,15 +27,15 @@ def test_validate_backend_model_env_requires_metadata_sidecar(tmp_path, monkeypa
     cnn = _release(tmp_path / "cnn.onnx", "20260331.1")
     corner = tmp_path / "corner.onnx"
     corner.write_bytes(b"model")
-    monkeypatch.setenv("CNN_MODEL_PATH", str(cnn))
-    monkeypatch.setenv("CORNER_CNN_MODEL", str(corner))
+    monkeypatch.setenv("DIGIT_CNN_MODEL_PATH", str(cnn))
+    monkeypatch.setenv("GRID_CNN_MODEL_PATH", str(corner))
 
     with pytest.raises(RuntimeError, match="Release metadata file is missing"):
         config.validate_backend_model_env()
 
 
 def test_current_release_versions_reads_sidecars(tmp_path, monkeypatch):
-    monkeypatch.setenv("CNN_MODEL_PATH", str(_release(tmp_path / "cnn.onnx", "20260331.1")))
-    monkeypatch.setenv("CORNER_CNN_MODEL", str(_release(tmp_path / "corner.onnx", "20260331.2")))
+    monkeypatch.setenv("DIGIT_CNN_MODEL_PATH", str(_release(tmp_path / "cnn.onnx", "20260331.1")))
+    monkeypatch.setenv("GRID_CNN_MODEL_PATH", str(_release(tmp_path / "corner.onnx", "20260331.2")))
 
     assert config.current_release_versions() == ("20260331.1", "20260331.2")

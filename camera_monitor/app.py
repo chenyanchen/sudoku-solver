@@ -15,8 +15,9 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication
 
 from backend.cv.detector import warp_grid
-from backend.ocr.cnn_digit_reader import CnnDigitReader
-from backend.ocr.pipeline import recognize
+from backend.cv.digit_cnn import DigitCnn
+from backend.cv.digits import read_digits
+from backend.solver.backtracking import solve_givens
 from screen_monitor.renderer import compute_hint_positions
 
 from . import ProcessingResult
@@ -59,12 +60,12 @@ class ResultHolder:
 def _processing_loop(
     frame_queue: queue.Queue,
     result_holder: ResultHolder,
-    reader: CnnDigitReader,
+    reader: DigitCnn,
     detector: YoloGridDetector,
     config: CameraConfig,
     stop_event: threading.Event,
 ) -> None:
-    """Background thread: YOLO detection + OCR + solve."""
+    """Background thread: YOLO detection + digits + solve."""
     while not stop_event.is_set():
         try:
             frame = frame_queue.get(timeout=0.1)
@@ -83,20 +84,21 @@ def _processing_loop(
             warped = warp_grid(frame, corners)
             LOGGER.info("YOLO: conf=%.2f detector=%s", detector.last_confidence, det.detector_name)
 
-            result = recognize(reader, warped)
+            result = read_digits(reader, warped)
             givens = result.givens
             avg_conf = result.metadata.get("average_confidence")
             if givens < config.min_givens or (
                 avg_conf is not None and avg_conf < config.min_confidence
             ):
-                LOGGER.info("OCR rejected: givens=%d avg_conf=%s", givens, avg_conf)
+                LOGGER.info("digits rejected: givens=%d avg_conf=%s", givens, avg_conf)
                 result_holder.set(ProcessingResult(
                     corners=corners, warped=warped, givens=givens,
                 ))
                 continue
 
-            if result.solution is None:
-                LOGGER.info("Solve failed: status=%s givens=%d", result.status, givens)
+            solved = solve_givens(result.grid)
+            if solved.solution is None:
+                LOGGER.info("Solve failed: status=%s givens=%d", solved.status, givens)
                 result_holder.set(ProcessingResult(
                     corners=corners, warped=warped,
                     original_grid=result.grid,
@@ -105,14 +107,14 @@ def _processing_loop(
                 continue
 
             positioned = compute_hint_positions(
-                corners, result.hints, (0.0, 0.0), (1.0, 1.0),
+                corners, solved.hints, (0.0, 0.0), (1.0, 1.0),
             )
 
             result_holder.set(ProcessingResult(
                 corners=corners,
                 warped=warped,
                 original_grid=result.grid,
-                solved_grid=result.solution,
+                solved_grid=solved.solution,
                 hints=positioned,
                 givens=givens,
             ))
@@ -146,8 +148,8 @@ def run_camera(config: CameraConfig) -> int:
         cap.release()
         return 1
 
-    # Load OCR model.
-    reader = CnnDigitReader(model_path=config.model_path)
+    # Load the Digit CNN.
+    reader = DigitCnn(model_path=config.model_path)
     LOGGER.info("CNN model loaded: %s", reader.model_version)
 
     widget = CameraWidget(debug=config.debug)

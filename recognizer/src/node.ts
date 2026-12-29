@@ -25,7 +25,6 @@ export async function loadModels(paths: Record<keyof Models, string>): Promise<M
   ort.env.wasm.numThreads = 1;
   return {
     digit: await loadModel(paths.digit),
-    digit16: await loadModel(paths.digit16),
-    corner: await loadModel(paths.corner),
+    grid: await loadModel(paths.grid),
   };
 }

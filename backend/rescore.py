@@ -2,7 +2,7 @@
 
     RESCORE_TOKEN=... HF_TOKEN=... python -m backend.rescore --version <commit>
 
-Needs CNN_MODEL_PATH, as the web app does, the `data` extra, and the Worker's
+Needs DIGIT_CNN_MODEL_PATH, as the web app does, the `data` extra, and the Worker's
 ADMIN_TOKEN as RESCORE_TOKEN: the uploads are read from the data lake
 (scripts/sync_data.py) and the readings posted to the Worker. The Pages
 workflow runs it after each deploy, once scripts/archive_uploads.py has moved
@@ -26,6 +26,7 @@ import numpy as np
 from scripts.sync_data import Lake, hf_token
 
 from .api.routes import read_image
+from .solver.backtracking import solve_givens
 from .heap import return_large_frees
 
 API = "https://sudokusolver-api.siliconseries.com"
@@ -69,11 +70,11 @@ def main() -> None:
             start = time.perf_counter()
             reading = read_image(image) if image is not None else None
             latency_ms = (time.perf_counter() - start) * 1000.0
-            result = reading.recognition if reading else None
+            result = reading.digits if reading else None
             items.append({
                 "image_sha256": key.removeprefix("uploads/").split(".")[0],
                 "detector": reading.detector_name if reading else None,
-                "status": result.status if result else None,
+                "status": solve_givens(result.grid).status if result else None,
                 "grid": result.grid if result else None,
                 "latency_ms": latency_ms,
                 "ocr_model": result.metadata["model_version"] if result else None,

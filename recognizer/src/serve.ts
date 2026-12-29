@@ -11,8 +11,7 @@ const releases = new URL('../../models/releases/', import.meta.url).pathname;
 const { values } = parseArgs({
   options: {
     digit: { type: 'string', default: `${releases}sudoku_digit_cnn.onnx` },
-    digit16: { type: 'string', default: `${releases}sudoku_16x16_cnn.onnx` },
-    corner: { type: 'string', default: `${releases}sudoku_corner_cnn.onnx` },
+    grid: { type: 'string', default: `${releases}sudoku_grid_cnn.onnx` },
   },
 });
 

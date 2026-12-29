@@ -1,0 +1,52 @@
+{
+  "model_type": "grid_cnn",
+  "model_version": "20261229.1",
+  "source_run_id": "7bd3d37e4e214042a0373e3a395538a2",
+  "source_experiment_id": "316961318942125732",
+  "source_metric_name": "warp_iou",
+  "source_metric_value": 0.9795576197283224,
+  "source_git_commit": "f6022aae4dcf041b927fbff547708a4808fe6a36",
+  "source_git_dirty": "false",
+  "source_git_diff_sha256": null,
+  "training_data_sha256": {
+    "corners": "9454d4ba8d6d5f7585c914087ad27baa1ffc9d4aa12cec196ee564b1eb25a970",
+    "synth_labels": "fa1c0a75f969d364e7d15c8a2601c0b10a44df12ac683031d37a4c994312df8d",
+    "images": "271f1bb51aa7db8b19e2de99f9eacedfa512474005287e73dc6be53debbe9f49"
+  },
+  "training_params": {
+    "num_train": "238",
+    "seed": "692783",
+    "backbone_lr": "0.001",
+    "num_synth": "6766",
+    "num_params": "258637",
+    "patience": "80",
+    "input_size": "384",
+    "freeze_epochs": "0",
+    "num_synth_val": "234",
+    "weight_decay": "0.0001",
+    "num_val": "28",
+    "version": "5.1.0",
+    "epochs": "80",
+    "arch": "tiny_32-64-128-256_ctx",
+    "heatmap_sigma": "1.0",
+    "batch_size": "32",
+    "val_ratio": "0.1",
+    "device": "cuda",
+    "head_lr": "0.001",
+    "pretrained": "False",
+    "real_repeat": "10"
+  },
+  "release_git_commit": "92eba2d1843137771160427134672bbb66496ceb",
+  "release_git_dirty": "false",
+  "released_at_utc": "2026-12-28T16:32:02.108723+00:00",
+  "training_version": "5.1.0",
+  "release_gate": {
+    "labels": [
+      "data/labels/sudoku_labels.json",
+      "data/labels/sudoku16_labels.json"
+    ],
+    "grid_exact": 266,
+    "false_positive_blank": 0,
+    "total": 266
+  }
+}

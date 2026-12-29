@@ -25,7 +25,7 @@ Usage:
     uv run --extra data python scripts/sync_data.py status --split train
     uv run --extra data python scripts/sync_data.py push --split train --dry-run
     uv run --extra data python scripts/sync_data.py pull --split uploads
-    uv run --extra data python scripts/sync_data.py pull --split assets/synth_corner_v3
+    uv run --extra data python scripts/sync_data.py pull --split assets/synth_corner_v5
 """
 
 from __future__ import annotations

@@ -29,9 +29,9 @@ def run_visualize(
 
     reader = None
     if model_path:
-        from backend.ocr.cnn_digit_reader import CnnDigitReader
+        from backend.cv.digit_cnn import DigitCnn
 
-        reader = CnnDigitReader(model_path=model_path)
+        reader = DigitCnn(model_path=model_path)
 
     debug = find_grid_with_debug(img, reader=reader)
 

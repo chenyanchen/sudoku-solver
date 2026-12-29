@@ -225,15 +225,15 @@ class SudokuSolver {
         });
     }
 
-    uploadReading(file, { reading, width, height, ms, ocrModel }) {
+    uploadReading(file, { reading, status, width, height, ms, digitCnnVersion }) {
         const formData = new FormData();
         formData.append('image', file);
         formData.append('metadata', JSON.stringify({
             detector: reading ? reading.detector : null,
-            status: reading ? reading.recognition.status : null,
-            grid: reading ? reading.recognition.grid : null,
+            status: reading ? status : null,
+            grid: reading ? reading.digits.grid : null,
             latency_ms: Math.round(ms * 10) / 10,
-            ocr_model: ocrModel || null,
+            ocr_model: digitCnnVersion || null,
             width,
             height,
         }));
@@ -280,12 +280,12 @@ class SudokuSolver {
                     if (reply.preview) {
                         this.displayPreviewRgba(reply.preview);
                     }
-                    if (!reply.reading || !reply.reading.recognition || !reply.reading.recognition.grid) {
+                    if (!reply.reading || !reply.reading.digits || !reply.reading.digits.grid) {
                         this.showMessage(t('noGrid'), 'warning');
                         return;
                     }
 
-                    const grid = reply.reading.recognition.grid;
+                    const grid = reply.reading.digits.grid;
                     this.recognized = grid;
                     this.setPuzzleMode();
                     this.displayEditableGrid(grid);
@@ -383,6 +383,7 @@ class SudokuSolver {
             });
             data = await resp.json();
         }
+        this.markConflicts([]);
         if (data.success && data.solved) {
             // Several solutions: one is shown, and the cells whose value
             // differs between them are hatched (the puzzle's app may expect
@@ -399,8 +400,9 @@ class SudokuSolver {
             this.solution = { givens: grid, solved: data.solved };
             this.shareButton.hidden = false;
         } else {
-            const reason = { no_solution: 'noSolution', invalid: 'invalid' };
-            this.showMessage(t(reason[data.status] || 'noSolution'), 'warning');
+            const conflicts = data.conflicts || [];
+            this.showMessage(t(conflicts.length ? 'conflicts' : 'noSolution'), 'warning');
+            this.markConflicts(conflicts);
             this.displayGrid(null, 'solvedGrid');
             this.solution = null;
             this.shareButton.hidden = true;
@@ -450,6 +452,15 @@ class SudokuSolver {
             }
         }
         this.resolveButton.disabled = true;
+    }
+
+    // Givens that repeat in a row, column or box. They stay as read: a misread
+    // or a player's mistake, only the uploader can tell.
+    markConflicts(cells) {
+        const conflicting = new Set(cells.map(([row, col]) => row * this.size + col));
+        document.querySelectorAll('#originalGrid input').forEach((input, index) => {
+            input.classList.toggle('conflict', conflicting.has(index));
+        });
     }
 
     focusCell(index) {

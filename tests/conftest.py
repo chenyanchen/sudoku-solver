@@ -3,9 +3,9 @@
 from importlib.util import find_spec
 
 _ML_TESTS = [
-    "test_corner_cnn_arch.py",
-    "test_export_corner_cnn_onnx.py",
-    "test_ocr_training_data.py",
+    "test_grid_cnn_arch.py",
+    "test_export_grid_cnn_onnx.py",
+    "test_digit_training_data.py",
     "test_release_model.py",
     "test_train_metrics.py",
 ]

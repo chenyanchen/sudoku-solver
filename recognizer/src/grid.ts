@@ -1,117 +1,104 @@
-// Port of the OpenCV contour detector: grid_detector.py, preprocessor.py and
-// opencv_detector.py.
+// Port of backend/cv/grid_cnn.py.
 
-import { morph, ones, opencv, scoped, toGray, warpGrid, type Mat, type Point, type Quad, type Scope } from './cv.ts';
-import { snapToLattice, warpHasRegularLines } from './lattice.ts';
+import { opencv, quadMat, scoped, scopedAsync, type Mat, type Point, type Quad } from './cv.ts';
+import type { Model } from './model.ts';
+import { rint } from './numeric.ts';
 
-const MAX_FALLBACKS = 8;
-const MAX_QUADS = 16;
-// Thresholding and morphology use fixed pixel sizes, so no single scale suits
-// every image; a copy this wide is tried after the image itself.
-const DETECT_WIDTH = 1280;
+const INPUT_SIZE = 384;
+const SIZES = [0, 6, 9, 16]; // classes of the size output (grid_cnn_arch.py)
+const REFINE_MARGIN = 0.25; // of the quad's extent, on each side
+const PAD_GRAY = 114;
 
-/** Corners of the grid, or of the likeliest irregular quad; null without quads.
- * See OpenCVGridDetector. */
-export function detectGrid(image: Mat): Quad | null {
-  const pending: { scale: number; enhance: boolean; quads: Quad[] }[] = [];
-  for (const [scale, enhance] of variants(image)) {
-    const { grid, fallbacks } = withVariant(image, scale, enhance, findQuads);
-    if (grid) return unscaled(grid, scale);
-    if (fallbacks.length) pending.push({ scale, enhance, quads: fallbacks });
-  }
-  for (const { scale, enhance, quads } of pending) {
-    const snapped = withVariant(image, scale, enhance, (img) => snapQuads(img, quads));
-    if (snapped) return unscaled(snapped, scale);
-  }
-  return pending.length ? unscaled(pending[0].quads[0], pending[0].scale) : null;
+export interface GridView {
+  corners: Quad; // TL, TR, BR, BL for an upright reader, in image coordinates
+  size: number; // cells per side; 0 when the image shows no grid
 }
 
-function variants(image: Mat): [scale: number, enhance: boolean][] {
-  const scales = [...new Set([1, DETECT_WIDTH / image.cols])];
-  return [false, true].flatMap((enhance) => scales.map((scale): [number, boolean] => [scale, enhance]));
+interface Pass {
+  corners: Quad; // TL, TR, BR, BL as the image shows them
+  turns: Float32Array;
+  sizes: Float32Array;
 }
 
-const unscaled = (quad: Quad, scale: number): Quad =>
-  quad.map(([x, y]): Point => [Math.fround(x / Math.fround(scale)), Math.fround(y / Math.fround(scale))]) as Quad;
+/** The grid in the image; null if the corners found are no quad. The model
+ * sees the whole image, then a crop around the corners it found; both views
+ * vote on the size and on the way up. */
+export async function findGrid(model: Model, image: Mat): Promise<GridView | null> {
+  const whole = await see(model, image);
+  if (!whole) return null;
+  const close = await seeAround(model, image, whole.corners);
+  const vote = (of: 'turns' | 'sizes'): number => {
+    const votes = close ? whole[of].map((p, i) => (p + close[of][i]) / 2) : whole[of];
+    return votes.indexOf(Math.max(...votes));
+  };
+  const { corners } = close ?? whole;
+  const turns = vote('turns'); // the corner that is the reader's top left
+  return { corners: [0, 1, 2, 3].map((i) => corners[(i + turns) % 4]) as Quad, size: SIZES[vote('sizes')] };
+}
 
-function withVariant<T>(image: Mat, scale: number, enhance: boolean, use: (img: Mat) => T): T {
-  const cv = opencv();
-  return scoped((s) => {
-    let img = image;
-    if (scale !== 1) {
-      img = s.mat();
-      cv.resize(image, img, new cv.Size(0, 0), scale, scale, scale < 1 ? cv.INTER_AREA : cv.INTER_CUBIC);
-    }
-    if (enhance) {
-      const gray = toGray(s, img);
-      const equalized = s.mat();
-      s.own(new cv.CLAHE(4, new cv.Size(4, 4))).apply(gray, equalized);
-      img = s.mat();
-      cv.cvtColor(equalized, img, cv.COLOR_GRAY2BGR);
-    }
-    return use(img);
+/** One pass over an image, or null if its corners are no convex quad. */
+async function see(model: Model, image: Mat): Promise<Pass | null> {
+  const { blob, scale, left, top } = letterboxed(image);
+  const [raw, turns, sizes] = await model(blob, [1, 3, INPUT_SIZE, INPUT_SIZE]);
+  const f = Math.fround;
+  const at = (value: number, pad: number, limit: number): number =>
+    Math.max(0, Math.min(f(f(f(value * INPUT_SIZE) - pad) / f(scale)), limit - 1));
+  const corners = [0, 1, 2, 3].map((i): Point => [
+    at(raw[2 * i], left, image.cols), at(raw[2 * i + 1], top, image.rows),
+  ]) as Quad;
+  if (!raw.every(Number.isFinite)) return null;
+  return scoped((s) => (opencv().isContourConvex(quadMat(s, corners)) ? { corners, turns, sizes } : null));
+}
+
+/** A pass over a crop around `corners`, gray past the image's edges: a corner
+ * that a screenshot cut off lies out there. */
+async function seeAround(model: Model, image: Mat, corners: Quad): Promise<Pass | null> {
+  const xs = corners.map(([x]) => x);
+  const ys = corners.map(([, y]) => y);
+  const [minX, maxX, minY, maxY] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const f = Math.fround;
+  const pad = f(REFINE_MARGIN * Math.max(f(maxX - minX), f(maxY - minY)));
+  const x0 = Math.trunc(f(minX - pad));
+  const y0 = Math.trunc(f(minY - pad));
+  const x1 = Math.trunc(f(f(maxX + pad) + 1));
+  const y1 = Math.trunc(f(f(maxY + pad) + 1));
+  const { rows, cols } = image;
+  return scopedAsync(async (s) => {
+    const cv = opencv();
+    const [left, top] = [Math.max(0, x0), Math.max(0, y0)];
+    const [w, h] = [Math.min(cols, x1) - left, Math.min(rows, y1) - top];
+    // The Wasm build has no copyMakeBorder.
+    const crop = s.own(new cv.Mat(y1 - y0, x1 - x0, image.type(), new cv.Scalar(PAD_GRAY, PAD_GRAY, PAD_GRAY, 255)));
+    const inside = s.own(crop.roi(new cv.Rect(left - x0, top - y0, w, h)));
+    s.own(image.roi(new cv.Rect(left, top, w, h))).copyTo(inside);
+    const pass = await see(model, crop);
+    return pass && { ...pass, corners: pass.corners.map(([x, y]): Point => [f(x + x0), f(y + y0)]) as Quad };
   });
 }
 
-/** The first quad whose warp has regular grid lines, else the irregular ones. */
-function findQuads(image: Mat): { grid: Quad | null; fallbacks: Quad[] } {
-  // A 3x3 box of a grid filling a small image can be under 10000 px².
-  const minArea = Math.min(10000, 0.02 * image.rows * image.cols);
+function letterboxed(image: Mat): { blob: Float32Array; scale: number; left: number; top: number } {
+  const cv = opencv();
+  const scale = INPUT_SIZE / Math.max(image.rows, image.cols);
+  const w = rint(image.cols * scale);
+  const h = rint(image.rows * scale);
+  const left = rint((INPUT_SIZE - w) / 2 - 0.1);
+  const top = rint((INPUT_SIZE - h) / 2 - 0.1);
   return scoped((s) => {
-    const fallbacks: Quad[] = [];
-    for (const quad of quadCorners(s, lineInk(s, image), minArea).slice(0, MAX_QUADS)) {
-      if (scoped((t) => warpHasRegularLines(t.own(warpGrid(image, quad))))) return { grid: quad, fallbacks };
-      if (fallbacks.length < MAX_FALLBACKS) fallbacks.push(quad);
+    const resized = s.mat();
+    cv.resize(image, resized, new cv.Size(w, h), 0, 0, cv.INTER_LINEAR);
+    const { data } = resized;
+    // Planar RGB in [0, 1], padded with gray.
+    const plane = INPUT_SIZE * INPUT_SIZE;
+    const blob = new Float32Array(3 * plane).fill(PAD_GRAY / 255);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const from = 3 * (y * w + x);
+        const to = (y + top) * INPUT_SIZE + x + left;
+        blob[to] = data[from + 2] / 255;
+        blob[plane + to] = data[from + 1] / 255;
+        blob[2 * plane + to] = data[from] / 255;
+      }
     }
-    return { grid: null, fallbacks };
+    return { blob, scale, left, top };
   });
-}
-
-/** An irregular quad is often a decorative frame around the grid, or a single
- * 3x3 box when the grid's outline merges with its surroundings. */
-function snapQuads(image: Mat, quads: Quad[]): Quad | null {
-  for (const quad of quads) {
-    const snapped = snapToLattice(image, quad, 9) ?? snapToLattice(image, quad, 3);
-    if (snapped) return snapped;
-  }
-  return null;
-}
-
-function lineInk(s: Scope, image: Mat): Mat {
-  const cv = opencv();
-  const blurred = s.mat();
-  cv.GaussianBlur(toGray(s, image), blurred, new cv.Size(5, 5), 0);
-  const thresh = s.mat();
-  cv.adaptiveThreshold(blurred, thresh, 255, cv.ADAPTIVE_THRESH_GAUSSIAN_C, cv.THRESH_BINARY_INV, 11, 2);
-  const kernel = ones(s, 3, 3);
-  return morph(s, morph(s, morph(s, thresh, 'close', kernel), 'open', kernel), 'dilate', kernel);
-}
-
-/** Ordered corners of every 4-vertex contour >= minArea, largest first. */
-function quadCorners(s: Scope, ink: Mat, minArea: number): Quad[] {
-  const cv = opencv();
-  const contours = s.own(new cv.MatVector());
-  cv.findContours(ink, contours, s.mat(), cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
-  const quads: { area: number; quad: Quad }[] = [];
-  for (let i = 0; i < contours.size(); i++) {
-    scoped((t) => {
-      const contour = t.own(contours.get(i));
-      const area = cv.contourArea(contour);
-      if (area < minArea) return;
-      const approx = t.mat();
-      cv.approxPolyDP(contour, approx, 0.02 * cv.arcLength(contour, true), true);
-      if (approx.rows !== 4) return;
-      const p = approx.data32S;
-      quads.push({ area, quad: orderCorners([[p[0], p[1]], [p[2], p[3]], [p[4], p[5]], [p[6], p[7]]]) });
-    });
-  }
-  return quads.sort((a, b) => b.area - a.area).map(({ quad }) => quad);
-}
-
-/** TL, TR, BR, BL. */
-function orderCorners(corners: Quad): Quad {
-  const byX = [...corners].sort((a, b) => a[0] - b[0]);
-  const [tl, bl] = byX.slice(0, 2).sort((a, b) => a[1] - b[1]);
-  const [tr, br] = byX.slice(2).sort((a, b) => a[1] - b[1]);
-  return [tl, tr, br, bl];
 }

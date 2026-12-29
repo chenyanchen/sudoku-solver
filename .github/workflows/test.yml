@@ -14,7 +14,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     env:
-      CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
+      DIGIT_CNN_MODEL_PATH: models/releases/sudoku_digit_cnn.onnx
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6

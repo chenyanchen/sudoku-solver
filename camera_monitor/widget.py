@@ -1,4 +1,4 @@
-"""CameraWidget: 2x2 panel layout — video, detected grid, OCR, solution."""
+"""CameraWidget: 2x2 panel layout — video, detected grid, digits, solution."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ _PANEL_TITLES = ["Camera", "Detected Grid", "Recognition", "Solution"]
 
 
 class CameraWidget(QWidget):
-    """2x2 panel widget: camera | warped grid | OCR result | solution."""
+    """2x2 panel widget: camera | warped grid | digits read | solution."""
 
     def __init__(self, debug: bool = False, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -109,7 +109,7 @@ class CameraWidget(QWidget):
         # Panel 1: Detected grid (warped 450x450).
         self._paint_warped_panel(painter, panels[1])
 
-        # Panel 2: OCR recognition grid.
+        # Panel 2: the digits read.
         self._paint_grid_panel(
             painter, panels[2], _PANEL_TITLES[2], self._sticky_original_grid, False,
         )
