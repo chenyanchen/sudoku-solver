@@ -303,7 +303,8 @@ def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tu
 class CornerDataset:
     """PyTorch Dataset for the Grid CNN; images are letterboxed once and cached.
 
-    `close(i)` says which samples are cached as close_view(), drawn from `rng`.
+    `close(i)` says which samples are cached as close_view(), drawn from `rng`; so
+    is what is no grid, as the detector looks at it twice too.
     With `beside`, samples are what lies beside their grids instead: no grid.
     `turns` turns every image clockwise (val; training turns them at random).
 
@@ -325,7 +326,7 @@ class CornerDataset:
                 image, grid_size = beside_grid(image, corners, rng), 0
                 if image is None:
                     continue
-            elif close(i) and grid_size:
+            elif close(i):
                 image, corners = close_view(image, corners, rng)
             h, w = image.shape[:2]
             padded, scale, pad_x, pad_y = _letterbox(image, size)
