@@ -61,7 +61,8 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_a": "Yes. No sign-up, no ads.",
         "faq_images_q": "Which images work?",
         "faq_images_a": "Screenshots and photos of printed puzzles, including photos taken at an angle or of a "
-                        "screen, of 6×6, 9×9 and 16×16 puzzles. The whole grid must be visible and in focus. "
+                        "screen, of 6×6, 9×9 and 16×16 puzzles, killer and jigsaw Sudoku included (6×6 and 9×9). "
+                        "The whole grid must be visible and in focus. "
                         "Handwritten digits are not read reliably yet.",
         "faq_wrong_q": "Why is a digit wrong?",
         "faq_wrong_a": "Glare, blur or an unusual font can make a digit hard to read. Compare the recognized "
@@ -71,10 +72,10 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_rate_a": "The share of distinct uploaded images that the current version solves without corrections. "
                       "After every update we read all of them again, so it shows what the solver can do now.",
         "faq_privacy_q": "What do you store?",
-        "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits you corrected. "
+        "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits or cage sums you corrected. "
                          "No IP address and no file name. Images are used only to improve recognition "
                          "and are never published.",
-        "footer": "Recognition: a Grid CNN and a Digit CNN, running in your browser.",
+        "footer": "Recognition: a Grid CNN, a Digit CNN and a Cage CNN, running in your browser.",
         "how_link": "How the recognition works",
     },
     "zh": {
@@ -107,7 +108,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_q": "免费吗？",
         "faq_free_a": "免费，无需注册，没有广告。",
         "faq_images_q": "什么样的图片可以识别？",
-        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。6×6、9×9、16×16 的题目都可以。需要完整拍到网格并且清晰对焦。"
+        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。6×6、9×9、16×16 的题目都可以，也支持 6×6 和 9×9 的杀手数独与锯齿数独。需要完整拍到网格并且清晰对焦。"
                         "手写数字暂时还不能可靠识别。",
         "faq_wrong_q": "为什么有数字识别错了？",
         "faq_wrong_a": "反光、模糊或少见的字体都会让数字难以识别。请对照原图检查识别出的题目，"
@@ -115,9 +116,9 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_rate_q": "解出率是什么？",
         "faq_rate_a": "所有上传过的不同图片中，当前版本无需修改就能解出的比例。每次更新后，我们会用新版本把所有图片重新识别一遍，所以它反映的是现在的识别能力。",
         "faq_privacy_q": "你们会保存什么？",
-        "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字。不记录 IP 地址和文件名。"
+        "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字和笼子的和。不记录 IP 地址和文件名。"
                          "图片只用于改进识别，不会公开。",
-        "footer": "识别：Grid CNN 与 Digit CNN，运行在你的浏览器中。",
+        "footer": "识别：Grid CNN、Digit CNN 与 Cage CNN，运行在你的浏览器中。",
         "how_link": "识别是怎么做的",
     },
 }
@@ -263,13 +264,13 @@ ARTICLE_TEXT: dict[str, dict[str, dict[str, str]]] = {
     "how-it-works": {
         "en": {
             "title": "How a Photo Becomes a Solved Sudoku – Sudoku Solver",
-            "description": "A Grid CNN finds the grid, a 38K-parameter Digit CNN reads its cells, and only "
+            "description": "A Grid CNN finds the grid, a 63K-parameter Digit CNN reads its cells, and only "
                            "then does the solver look at them: how Sudoku Solver reads photos and screenshots.",
             "back": "Solve a Sudoku",
         },
         "zh": {
             "title": "一张照片如何变成解好的数独 – 数独求解器",
-            "description": "Grid CNN 找网格，3.8 万参数的 Digit CNN 读数字，读完才交给求解器："
+            "description": "Grid CNN 找网格，6.3 万参数的 Digit CNN 读数字，读完才交给求解器："
                            "数独求解器是怎样识别照片和截图的。",
             "back": "去解一道数独",
         },
