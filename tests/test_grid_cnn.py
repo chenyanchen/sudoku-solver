@@ -155,3 +155,22 @@ def test_a_window_covers_one_corner():
         changed = (cover_corner(np.full((288, 288, 3), 7, np.uint8), corners) != 7).any(axis=2)
         assert changed.any()
         assert not changed[105:175, 105:175].any()  # at most 2.5 of the 9 cells in
+
+
+def test_a_partial_view_shows_too_little_of_the_grid():
+    pytest.importorskip("mlflow")
+    from scripts.train_grid_cnn import partial_view
+
+    image = np.full((400, 300, 3), 7, np.uint8)
+    image[90:330, 40:280] = 200
+    corners = np.float32([[40, 90], [280, 90], [280, 330], [40, 330]]) / [300, 400]
+    cut = covered = 0
+    for seed in range(60):
+        random.seed(seed)
+        np.random.seed(seed)
+        view, rest = partial_view(image, corners, random.Random(seed))
+        shown = (view == 200).all(axis=2).sum() / 240**2
+        assert 0.1 < shown < 0.8 and rest.min() >= 0 and rest.max() <= 1
+        cut += view.shape != image.shape
+        covered += view.shape == image.shape
+    assert cut > 15 and covered > 15 and (image[90:330, 40:280] == 200).all()

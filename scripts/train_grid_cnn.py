@@ -56,6 +56,8 @@ INPUT_SIZE = 256  # default; --input-size
 CUT_RATIO, CUT_MAX = 0.4, 0.1  # close views cropped into the grid, and how far (a cell is 0.11)
 ROUGH = 0.1  # error of the first quad's corners, as a part of the grid's extent
 CLOSE_DRAWS = 5  # close views cached per real image
+PARTIAL = 0.25, 0.65  # part of a grid cut off or covered that makes it none to read
+PARTIAL_DRAWS, PARTIAL_EVERY = 3, 8  # such views per real image; one of so many synthetic ones
 FLIP_RATIO, TURN_RATIO, COVER_RATIO = 0.25, 0.5, 0.15  # of augmented images
 MIN_BESIDE = 0.12  # smallest part of an image that shows what lies beside its grid
 MORE_GRIDS = {"paper-booklet-easy-1-angle.webp", "upload-317be342.jpg", "upload-5da866f1.jpg"}  # beside their grid lies another
@@ -112,13 +114,19 @@ def cover_corner(image: np.ndarray, pts: np.ndarray) -> np.ndarray:
     inward = np.sign(pts.mean(axis=0) - pts[k])
     near = pts[k] + inward * [random.uniform(0.3, 2.5) * cell, random.uniform(0.3, 2.5) * cell]
     far = near - inward * [random.uniform(2, 6) * cell, random.uniform(2, 6) * cell]
-    x0, y0 = np.clip(np.minimum(near, far), 0, size).astype(int)
-    x1, y1 = np.clip(np.maximum(near, far), 0, size).astype(int)
+    return float_window(image, np.minimum(near, far), np.maximum(near, far), cell)
+
+
+def float_window(image: np.ndarray, near: np.ndarray, far: np.ndarray, cell: float) -> np.ndarray:
+    """A window with round corners over `image`, from its top left to its bottom right corner."""
+    h, w = image.shape[:2]
+    x0, y0 = np.clip(near, 0, [w, h]).astype(int)
+    x1, y1 = np.clip(far, 0, [w, h]).astype(int)
     if x1 - x0 < 2 or y1 - y0 < 2:
         return image
     if random.random() < 0.5:  # a picture: a piece of this image, its colours changed
-        sx, sy = random.randrange(size * 3 // 4), random.randrange(size * 3 // 4)
-        window = cv2.resize(image[sy:sy + size // 4, sx:sx + size // 4], (x1 - x0, y1 - y0))
+        sx, sy = random.randrange(max(1, w * 3 // 4)), random.randrange(max(1, h * 3 // 4))
+        window = cv2.resize(image[sy:sy + max(1, h // 4), sx:sx + max(1, w // 4)], (x1 - x0, y1 - y0))
         window = np.clip(window * np.random.uniform(0.2, 1.1, 3), 0, 255)
     else:
         window = np.random.uniform(0, 255, 3) + np.linspace(-1, 1, y1 - y0)[:, None, None] * np.random.uniform(-60, 60, 3)
@@ -300,11 +308,35 @@ def close_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tu
     return crop, (pts - offset) / np.float32([crop.shape[1], crop.shape[0]])
 
 
+def partial_view(image: np.ndarray, corners: np.ndarray, rng: random.Random) -> tuple[np.ndarray, np.ndarray]:
+    """The image with too much of its grid cut off, or covered by a window, to be read: no grid."""
+    h, w = image.shape[:2]
+    pts = (corners * [w, h]).astype(np.float32)
+    lo, hi = pts.min(axis=0), pts.max(axis=0)
+    if rng.random() < 0.5:
+        # At least PARTIAL[0] of the grid: a wide window over some of its rows, or a tall one over some columns.
+        part = np.float32([rng.uniform(0.7, 1.05), rng.uniform(PARTIAL[0] / 0.7, 0.8)])
+        extent = (hi - lo) * (part if rng.random() < 0.7 else part[::-1])
+        near = lo + (hi - lo - extent) * [rng.random(), rng.random()]
+        return float_window(image, near, near + extent, float((hi - lo).max()) / 9), corners
+    axis, depth = rng.randrange(2), rng.uniform(*PARTIAL) * (hi - lo)
+    start, stop = [0, 0], [w, h]
+    if rng.random() < 0.5:
+        start[axis] = int(np.clip(lo[axis] + depth[axis], 0, stop[axis] - 2))
+    else:
+        stop[axis] = int(np.clip(hi[axis] - depth[axis], 2, stop[axis]))
+    image = image[start[1]:stop[1], start[0]:stop[0]]
+    h, w = image.shape[:2]
+    return image, (np.clip(pts - np.float32(start), 0, [w - 1, h - 1]) / [w, h]).astype(np.float32)
+
+
 class CornerDataset:
     """PyTorch Dataset for the Grid CNN; images are letterboxed once and cached.
 
-    `close(i)` says which samples are cached as close_view(), drawn from `rng`.
-    With `beside`, samples are what lies beside their grids instead: no grid.
+    `close(i)` says which samples are cached as close_view(), drawn from `rng`; so
+    is what is no grid, as the detector looks at it twice too.
+    With `beside`, samples are what lies beside their grids instead, and with
+    `partial` their grids cut off or covered (partial_view): no grid.
     `turns` turns every image clockwise (val; training turns them at random).
 
     Items are (image, corners as the image shows them, turns, index of the
@@ -312,20 +344,24 @@ class CornerDataset:
     """
 
     def __init__(self, samples: list[Sample], augment: bool, size: int = INPUT_SIZE, close=lambda i: False,
-                 rng: random.Random | None = None, beside: bool = False, turns: int = 0):
+                 rng: random.Random | None = None, beside: bool = False, partial: bool = False, turns: int = 0):
         torch, _, Dataset = _import_torch()
         cache = []
         for i, sample in enumerate(samples):
             image, corners, grid_size = cv2.imread(str(sample.path)), sample.corners, sample.size
             if image is None:
                 raise FileNotFoundError(f"Cannot read: {sample.path}")
-            if beside and sample.path.name in MORE_GRIDS:
+            if (beside or partial) and (sample.twin or sample.path.name in MORE_GRIDS):
                 continue
+            if partial:
+                if not grid_size:
+                    continue
+                (image, corners), grid_size = partial_view(image, corners, rng), 0
             if beside:
                 image, grid_size = beside_grid(image, corners, rng), 0
                 if image is None:
                     continue
-            elif close(i) and grid_size:
+            if close(i):
                 image, corners = close_view(image, corners, rng)
             h, w = image.shape[:2]
             padded, scale, pad_x, pad_y = _letterbox(image, size)
@@ -505,13 +541,16 @@ def main() -> int:
     close = [CornerDataset(train_samples, augment=True, size=size, close=lambda i: True, rng=rng).impl
              for _ in range(min(CLOSE_DRAWS, args.real_repeat))]
     beside = [CornerDataset(train_samples, augment=True, size=size, rng=rng, beside=True).impl for _ in range(3)]
-    train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])] + beside
+    halves = {"partial": True, "close": lambda i: i % 2}
+    partial = [CornerDataset(train_samples, augment=True, size=size, rng=rng, **halves).impl for _ in range(PARTIAL_DRAWS)]
+    train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])] + beside + partial
     if synth_samples:
+        train_sets.append(CornerDataset(synth_samples[::PARTIAL_EVERY], augment=True, size=size, rng=rng, **halves).impl)
         train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng).impl)
     # Augmentation keeps a Colab GPU waiting. Workers are forked there; on macOS each would copy the cache.
     workers = {"num_workers": 2, "persistent_workers": True} if device.type == "cuda" else {}
     train_loader = DataLoader(ConcatDataset(train_sets), batch_size=args.batch_size, shuffle=True, **workers)
-    val_sets = {"whole": {}, "close": {"close": lambda i: True}, "beside": {"beside": True}}
+    val_sets = {"whole": {}, "close": {"close": lambda i: True}, "beside": {"beside": True}, "partial": halves}
     for name in ("whole", "close"):
         val_sets |= {f"{name}_{turns}": {**val_sets[name], "turns": turns} for turns in (1, 2, 3)}
     val_sets = {name: CornerDataset(val_samples, augment=False, size=size, rng=random.Random(args.seed), **options).impl
@@ -619,7 +658,7 @@ def main() -> int:
             metrics["close_warp_iou"] = compute_metrics(*results["close"][0], size)["warp_iou"]
             real = [r for name, r in results.items() if name.startswith(("whole", "close"))]
             metrics["turns_acc"] = float(np.mean([np.mean(p == t) for _, (p, t), _ in real]))
-            for name in ("whole", "close", "beside", "synth"):
+            for name in ("whole", "close", "beside", "partial", "synth"):
                 if name in results:
                     p, t = results[name][2]
                     metrics[f"size_acc_{name}"] = float(np.mean(p == t))

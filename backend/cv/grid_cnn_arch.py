@@ -22,11 +22,12 @@ Archs:
   stride 32 (dilated separable convs and a global-pool branch): without it
   the tiny nets placed corners on a keypad next to the grid.
 
-``size`` (5.x) comes from the stride-32 features, pooled over the image. So did
-``turns`` in 5.0, which turned even images it had trained on the wrong way:
-pooled that far, a thin digit's shape is gone. Since 5.1 every position at
-stride 8, which sees about one digit, votes on the turns with a weight of its
-own. In 6.0 each said where in the grid it is instead, which gives the turns
+In 5.0 ``size`` and ``turns`` came from the stride-32 features, pooled over the
+image. That turned even images it had trained on the wrong way: pooled that
+far, a thin digit's shape is gone. Since 5.1 every position at stride 8, which
+sees about one digit, votes on the turns with a weight of its own, and since
+7.0 on the size too, as how far apart lines are is as fine a detail; the pooled
+features, which see that there are no digits anywhere, add to those votes. In 6.0 each said where in the grid it is instead, which gives the turns
 too: sideways they could not say it (15 % right), as that takes the whole
 grid's way up first.
 """
@@ -176,10 +177,10 @@ def _heatmap_model(backbone, channels, fpn_channels: int):
                 nn.ReLU(inplace=True),
                 nn.Linear(64, len(SIZES)),
             )
-            self.turns = nn.Sequential(  # at stride 8: four votes and their weight
+            self.votes = nn.Sequential(  # at stride 8: on the turns and their weight, on the size and their weight
                 *_conv_bn_relu(channels[1] + fpn_channels, 64, separable=True),
                 *_conv_bn_relu(64, 64, separable=True),
-                nn.Conv2d(64, 5, 1),
+                nn.Conv2d(64, 4 + 1 + len(SIZES) + 1, 1),
             )
 
         def logits(self, x):
@@ -190,10 +191,12 @@ def _heatmap_model(backbone, channels, fpn_channels: int):
                 y = F.interpolate(y, size=feature.shape[-2:], mode="bilinear", align_corners=False)
                 y = y + lateral(feature)
                 if feature is features[1]:
-                    votes = self.turns(torch.cat([feature, y], dim=1)).flatten(2)
-            turns = (votes[:, :4] * votes[:, 4:].softmax(-1)).sum(-1)
+                    votes = self.votes(torch.cat([feature, y], dim=1)).flatten(2)
+            turns = (votes[:, :4] * votes[:, 4:5].softmax(-1)).sum(-1)
+            size = (votes[:, 5:-1] * votes[:, -1:].softmax(-1)).sum(-1)
             deep = features[-1]
-            return self.head(y), turns, self.size(torch.cat([deep.mean((2, 3)), deep.amax((2, 3))], dim=1))
+            size = size + self.size(torch.cat([deep.mean((2, 3)), deep.amax((2, 3))], dim=1))
+            return self.head(y), turns, size
 
         def forward(self, x):
             heatmaps, turns, size = self.logits(x)
