@@ -46,6 +46,14 @@ def test_the_warp_leaves_a_margin_around_the_grid():
     assert middle[: MARGIN - 2].max() == 0 and middle[MARGIN + 2 : -MARGIN - 2].min() == 255 and middle[-MARGIN + 2 :].max() == 0
 
 
+def test_a_large_image_is_averaged_not_picked_from():
+    image = np.zeros((1000, 1000, 3), np.uint8)
+    image[::3] = image[1::3] = 255  # finer than the model's pixels: a third black, wherever one looks
+    warped = warp_with_margin(image, np.float32([[50, 50], [950, 50], [950, 950], [50, 950]]), 6)
+    inside = warped[2 * MARGIN : -2 * MARGIN, 2 * MARGIN : -2 * MARGIN].astype(int)
+    assert abs(inside - 170).max() < 60
+
+
 def test_an_outline_goes_around_its_region():
     pytest.importorskip("PIL")
     from scripts.synth_cage_cnn_data import edges

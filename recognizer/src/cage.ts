@@ -20,11 +20,22 @@ export interface CageReading {
   sums: number[];
 }
 
-/** The straightened grid with MARGIN pixels around it, PX per cell; the caller deletes it. */
+/** The straightened grid with MARGIN pixels around it, PX per cell; the caller deletes it.
+ *
+ * An image with larger cells is shrunk first. Picking one pixel in three breaks
+ * up the small digits of a photo, and others with every shift of the corners. */
 function warpWithMargin(image: Mat, corners: Quad, size: number): Mat {
   const cv = opencv();
   return scoped((s) => {
     const [a, b] = [MARGIN, MARGIN + PX * size];
+    const sides = corners.map(([x, y], i) => Math.hypot(x - corners[(i + 3) % 4][0], y - corners[(i + 3) % 4][1]));
+    const scale = (PX * size) / Math.max(...sides);
+    if (scale < 1) {
+      const shrunk = s.mat();
+      cv.resize(image, shrunk, new cv.Size(0, 0), scale, scale, cv.INTER_AREA);
+      image = shrunk;
+      corners = corners.map(([x, y]) => [(x + 0.5) * scale - 0.5, (y + 0.5) * scale - 0.5]) as Quad;
+    }
     const warped = s.mat();
     const matrix = perspective(s, corners, [[a, a], [b, a], [b, b], [a, b]]);
     cv.warpPerspective(image, warped, matrix, new cv.Size(a + b, a + b), cv.INTER_LINEAR, cv.BORDER_REPLICATE, new cv.Scalar());

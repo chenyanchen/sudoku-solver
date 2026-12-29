@@ -17,7 +17,16 @@ NEARLY = 0.15
 
 
 def warp_with_margin(image: np.ndarray, corners: np.ndarray, size: int) -> np.ndarray:
-    """The straightened grid with MARGIN pixels around it, PX per cell: what the Cage CNN sees, in training and in use."""
+    """The straightened grid with MARGIN pixels around it, PX per cell: what the Cage CNN sees, in training and in use.
+
+    An image with larger cells is shrunk first. Picking one pixel in three breaks
+    up the small digits of a photo, and others with every shift of the corners.
+    """
+    corners = np.asarray(corners, np.float64)
+    scale = PX * size / np.linalg.norm(corners - np.roll(corners, 1, axis=0), axis=1).max()
+    if scale < 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        corners = (corners + 0.5) * scale - 0.5
     a, b = MARGIN, MARGIN + PX * size
     matrix = cv2.getPerspectiveTransform(np.float32(corners), np.float32([[a, a], [b, a], [b, b], [a, b]]))
     return cv2.warpPerspective(image, matrix, (a + b, a + b), borderMode=cv2.BORDER_REPLICATE)
