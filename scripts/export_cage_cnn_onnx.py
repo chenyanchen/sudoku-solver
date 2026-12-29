@@ -31,7 +31,7 @@ def main() -> int:
     n = torch.export.Dim("size", min=4, max=16)
     side = PX * n + 2 * MARGIN
     torch.onnx.export(model, (grids(9),), str(args.output), input_names=["grids"], output_names=["borders", "sums"],
-                      dynamic_shapes=({1: side, 2: side},), opset_version=18)
+                      dynamic_shapes=({1: side, 2: side},), opset_version=18, external_data=False)
     strip_stack_traces(args.output)
 
     import onnxruntime as ort

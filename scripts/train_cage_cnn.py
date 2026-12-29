@@ -202,7 +202,8 @@ def main() -> int:
             start, losses = time.time(), []
             model.train()
             for images, lines, sums in train_loader:
-                images, lines, sums = (t.to(device, non_blocking=True) for t in (images, lines, sums))
+                # MPS would start computing before a non-blocking copy has arrived.
+                images, lines, sums = (t.to(device, non_blocking=device.type == "cuda") for t in (images, lines, sums))
                 optimizer.zero_grad(set_to_none=True)
                 with torch.autocast(device.type, dtype=torch.float16, enabled=amp):
                     out = model(recolour(images))

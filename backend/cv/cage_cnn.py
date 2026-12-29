@@ -18,11 +18,12 @@ def warp_with_margin(image: np.ndarray, corners: np.ndarray, size: int) -> np.nd
 
 
 class CageCnn:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, threads: int = 0):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.enable_cpu_mem_arena = False
+        options.intra_op_num_threads = threads  # 0: one per core
         self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
 
     def read(self, image: np.ndarray, corners: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
