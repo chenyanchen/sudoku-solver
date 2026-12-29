@@ -283,6 +283,16 @@ test('sudoku:solve tells conflicts from other unsolvable puzzles, and refuses wh
   assert.equal(rNoSol.status, 'unsolvable');
   assert.deepEqual(rNoSol.conflicts, []);
 
+  const six = [[1, 5, 0, 0, 0, 3], [0, 3, 0, 0, 2, 0], [0, 6, 0, 0, 1, 0], [3, 0, 0, 0, 0, 0], [0, 0, 5, 0, 0, 1], [0, 0, 3, 2, 0, 0]];
+  const rSix = (await (await worker.fetch(new Request('https://api.test/api/v1/sudoku:solve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ grid: { cells: six } }),
+  }), env)).json()) as { status: string };
+  assert.equal(rSix.status, 'unique');
+  const read = await worker.fetch(makeReadingRequest(PNG, { detector: 'grid_cnn', status: 'unique', grid: six, latency_ms: 40 }), env);
+  assert.equal(read.status, 200);
+
   const noGrid = await worker.fetch(new Request('https://api.test/api/v1/sudoku:solve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

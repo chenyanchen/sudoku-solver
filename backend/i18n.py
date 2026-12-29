@@ -49,6 +49,7 @@ TEXT: dict[str, dict[str, str]] = {
         "solving": "Solving…",
         "recognized_puzzle": "Recognized puzzle",
         "fix_hint": "Misread a digit? Click a cell to fix it, then solve again.",
+        "size_choice": "Size",
         "resolve_button": "Solve with my corrections",
         "solution": "Solution",
         "how_title": "How it works",
@@ -60,8 +61,8 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_a": "Yes. No sign-up, no ads.",
         "faq_images_q": "Which images work?",
         "faq_images_a": "Screenshots and photos of printed puzzles, including photos taken at an angle or of a "
-                        "screen. The whole 9×9 grid must be visible and in focus. Handwritten digits are not "
-                        "read reliably yet.",
+                        "screen, of 6×6, 9×9 and 16×16 puzzles. The whole grid must be visible and in focus. "
+                        "Handwritten digits are not read reliably yet.",
         "faq_wrong_q": "Why is a digit wrong?",
         "faq_wrong_a": "Glare, blur or an unusual font can make a digit hard to read. Compare the recognized "
                        "puzzle with your image; a misread digit often leaves it with no solution. Fix the "
@@ -95,6 +96,7 @@ TEXT: dict[str, dict[str, str]] = {
         "solving": "求解中…",
         "recognized_puzzle": "识别出的题目",
         "fix_hint": "有数字识别错了？点击格子改正，再重新求解。",
+        "size_choice": "大小",
         "resolve_button": "按我的修改求解",
         "solution": "答案",
         "how_title": "使用方法",
@@ -105,7 +107,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_q": "免费吗？",
         "faq_free_a": "免费，无需注册，没有广告。",
         "faq_images_q": "什么样的图片可以识别？",
-        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。需要完整拍到 9×9 网格并且清晰对焦。"
+        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。6×6、9×9、16×16 的题目都可以。需要完整拍到网格并且清晰对焦。"
                         "手写数字暂时还不能可靠识别。",
         "faq_wrong_q": "为什么有数字识别错了？",
         "faq_wrong_a": "反光、模糊或少见的字体都会让数字难以识别。请对照原图检查识别出的题目，"
@@ -131,7 +133,7 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "noGrid": "Could not find a Sudoku grid in the image. Make sure the whole grid is visible.",
         "solved": "Puzzle solved!",
         "solvedCorrected": "Puzzle solved with your corrections. Thank you!",
-        "digitsOnly": "Cells accept only digits 1–9 (leave blank for empty).",
+        "digitsOnly": "Cells accept only digits 1–{max} (leave blank for empty).",
         "symbolsOnly16": "Cells accept only 1–9 and A–G (leave blank for empty).",
         "noSolution": "These digits have no solution. Check them against your image.",
         "ambiguous": "These digits have more than one solution; this is one of them. The {count} hatched cells differ between solutions, so your app may expect other values there; the rest are certain. If a digit was missed, add it and solve again.",
@@ -143,8 +145,6 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "manualTitle": "Your puzzle",
         "manualHint": "Type the given digits; arrow keys move between cells.",
         "manualHint16": "Type the givens (1–9, A–G); arrow keys move between cells.",
-        "size16": "A 16×16 puzzle?",
-        "size9": "Back to 9×9",
         "manualSolve": "Solve",
         "recognizedTitle": "Recognized puzzle",
         "recognizedHint": "Misread a digit? Click a cell to fix it, then solve again.",
@@ -163,7 +163,7 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "noGrid": "图片中没有找到数独网格，请确保完整拍到整个网格。",
         "solved": "求解成功！",
         "solvedCorrected": "已按你的修改求解，谢谢！",
-        "digitsOnly": "格子只能填 1–9（空格留空）。",
+        "digitsOnly": "格子只能填 1–{max}（空格留空）。",
         "symbolsOnly16": "格子只能填 1–9 和 A–G（空格留空）。",
         "noSolution": "这些数字无解，请对照原图检查。",
         "ambiguous": "这些数字不止一个解，这里显示其中一个。画斜线的 {count} 格在不同解中取值不同，你的 App 可能要求别的数字；其余格子是确定的。如有漏读的数字，补上后再求解。",
@@ -175,8 +175,6 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "manualTitle": "你的题目",
         "manualHint": "输入题目给出的数字，方向键可在格子间移动。",
         "manualHint16": "输入题目给出的 1–9 和 A–G，方向键可在格子间移动。",
-        "size16": "16×16 的题目？",
-        "size9": "回到 9×9",
         "manualSolve": "求解",
         "recognizedTitle": "识别出的题目",
         "recognizedHint": "有数字识别错了？点击格子改正，再重新求解。",

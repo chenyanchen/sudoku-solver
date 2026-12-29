@@ -9,10 +9,10 @@ function t(key, values = {}) {
     return (I18N[key] || key).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '');
 }
 
-// Grids are 9x9 or 16x16; a 16x16 grid's values 10-16 are shown as A-G.
+// Rows and columns of a box, by the size of the grid. A 16x16 grid's values 10-16 are shown as A-G.
+const BOXES = { 6: [2, 3], 9: [3, 3], 16: [4, 4] };
 const SYMBOLS = '123456789ABCDEFG';
 const symbol = (value) => (value ? SYMBOLS[value - 1] : '');
-const boxSide = (size) => Math.round(Math.sqrt(size));
 
 // Value of a typed character in a grid of `size`, or 0 if it is not one.
 function parseSymbol(text, size) {
@@ -22,15 +22,15 @@ function parseSymbol(text, size) {
 
 // Cell classes that draw the thicker lines between boxes.
 function boxClasses(cell, row, col, size) {
-    const box = boxSide(size);
-    if (col % box === box - 1 && col < size - 1) cell.classList.add('box-right');
-    if (row % box === box - 1 && row < size - 1) cell.classList.add('box-bottom');
+    const [boxRows, boxCols] = BOXES[size];
+    if (col % boxCols === boxCols - 1 && col < size - 1) cell.classList.add('box-right');
+    if (row % boxRows === boxRows - 1 && row < size - 1) cell.classList.add('box-bottom');
 }
 
 function layoutGrid(container, size) {
     container.innerHTML = '';
     container.style.gridTemplateColumns = `repeat(${size}, minmax(0, 1fr))`;
-    container.classList.toggle('size-16', size === 16);
+    container.dataset.size = size;
 }
 
 class SudokuSolver {
@@ -48,7 +48,7 @@ class SudokuSolver {
         this.stats = document.getElementById('stats');
         this.manualButton = document.getElementById('manualButton');
         this.shareButton = document.getElementById('shareButton');
-        this.sizeButton = document.getElementById('sizeButton');
+        this.sizeChoice = document.getElementById('sizeChoice');
         this.puzzleTitle = document.getElementById('puzzleTitle');
         this.puzzleHint = document.getElementById('puzzleHint');
         this.selectedFile = null;
@@ -91,7 +91,8 @@ class SudokuSolver {
         this.solveButton.addEventListener('click', () => this.solvePuzzle());
         this.resolveButton.addEventListener('click', () => this.solveCorrected());
         this.manualButton.addEventListener('click', () => this.startManual());
-        this.sizeButton.addEventListener('click', () => this.startManual(this.size === 9 ? 16 : 9));
+        // The focus stays on the choice, so that the arrow keys can go on through the sizes.
+        this.sizeChoice.addEventListener('change', (e) => this.startManual(Number(e.target.value), false));
         this.shareButton.addEventListener('click', () => this.shareSolution());
         this.loadStats();
 
@@ -121,7 +122,7 @@ class SudokuSolver {
         }
     }
 
-    startManual(size = 9) {
+    startManual(size = 9, focusGrid = true) {
         this.manual = true;
         this.token = null;
         this.selectedFile = null;
@@ -133,6 +134,7 @@ class SudokuSolver {
         this.displayGrid(null, 'solvedGrid');
         this.resolveButton.disabled = false;
         this.resultsSection.style.display = 'block';
+        if (!focusGrid) return;
         this.resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
         document.querySelector('#originalGrid input').focus({ preventScroll: true });
     }
@@ -141,8 +143,8 @@ class SudokuSolver {
         this.puzzleTitle.textContent = t(this.manual ? 'manualTitle' : 'recognizedTitle');
         const manualHint = this.size === 16 ? 'manualHint16' : 'manualHint';
         this.puzzleHint.textContent = t(this.manual ? manualHint : 'recognizedHint');
-        this.sizeButton.hidden = !this.manual;
-        this.sizeButton.textContent = t(this.size === 9 ? 'size16' : 'size9');
+        this.sizeChoice.hidden = !this.manual;
+        this.sizeChoice.querySelector(`[value="${this.size}"]`).checked = true;
         this.resolveButton.textContent = t(this.manual ? 'manualSolve' : 'resolve');
         this.shareButton.hidden = true;
         this.solution = null;
@@ -339,7 +341,7 @@ class SudokuSolver {
     async solveCorrected() {
         const grid = this.readEditableGrid();
         if (!grid) {
-            this.showMessage(t(this.size === 16 ? 'symbolsOnly16' : 'digitsOnly'), 'error');
+            this.showMessage(t(this.size === 16 ? 'symbolsOnly16' : 'digitsOnly', { max: this.size }), 'error');
             return;
         }
         if (this.manual && this.size === 9 && grid.flat().filter(Boolean).length < 17) {
@@ -424,7 +426,7 @@ class SudokuSolver {
                 const input = document.createElement('input');
                 input.className = 'sudoku-cell given';
                 boxClasses(input, row, col, size);
-                input.inputMode = size === 9 ? 'numeric' : 'text';
+                input.inputMode = size === 16 ? 'text' : 'numeric';
                 input.autocapitalize = 'characters';
                 input.maxLength = 1;
                 input.setAttribute('aria-label', t('cell', { row: row + 1, col: col + 1 }));
@@ -533,7 +535,7 @@ class SudokuSolver {
 
     drawSolution() {
         const { givens, solved } = this.solution;
-        const size = solved.length, box = boxSide(size);
+        const size = solved.length, [boxRows, boxCols] = BOXES[size];
         const pad = 60, top = 140, side = 900, cell = side / size;
         const canvas = document.createElement('canvas');
         canvas.width = side + pad * 2;
@@ -561,15 +563,20 @@ class SudokuSolver {
                 ctx.fillText(symbol(solved[row][col]), x + cell / 2, y + cell / 2 + 3);
             }
         }
-        for (let i = 0; i <= size; i++) {
-            ctx.strokeStyle = i % box === 0 ? '#334155' : '#94a3b8';
-            ctx.lineWidth = i % box === 0 ? 6 : 2;
+        const line = (x0, y0, x1, y1, thick) => {
+            ctx.strokeStyle = thick ? '#334155' : '#94a3b8';
+            ctx.lineWidth = thick ? 6 : 2;
             ctx.beginPath();
-            ctx.moveTo(pad + i * cell, top);
-            ctx.lineTo(pad + i * cell, top + side);
-            ctx.moveTo(pad, top + i * cell);
-            ctx.lineTo(pad + side, top + i * cell);
+            ctx.moveTo(x0, y0);
+            ctx.lineTo(x1, y1);
             ctx.stroke();
+        };
+        for (const thick of [false, true]) {
+            for (let i = 0; i <= size; i++) {
+                const at = i * cell;
+                if ((i % boxCols === 0) === thick) line(pad + at, top, pad + at, top + side, thick);
+                if ((i % boxRows === 0) === thick) line(pad, top + at, pad + side, top + at, thick);
+            }
         }
         ctx.fillStyle = '#64748b';
         ctx.font = `500 40px ${font}`;

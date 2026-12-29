@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 
 import cv2
+import numpy as np
 import pytest
 
 from backend.api.routes import read_image
@@ -139,3 +140,21 @@ def test_sideways_photo_reads_as_upright(sample_grids, image_name, rotation):
     reading = read_image(image)
     assert reading is not None
     assert reading.digits.grid == EXPECTED_SAMPLE_GRIDS[image_name]
+
+
+@pytest.mark.skipif(not os.getenv("DIGIT_CNN_MODEL_PATH"), reason="needs the released models")
+def test_reads_a_6x6_grid():
+    # The labeled images have none: every 6x6 upload so far is in the test set.
+    grid = [[1, 5, 0, 0, 0, 3], [0, 3, 0, 0, 2, 0], [0, 6, 0, 0, 1, 0], [3, 0, 0, 0, 0, 0], [0, 0, 5, 0, 0, 1], [0, 0, 3, 2, 0, 0]]
+    cell, left, top = 90, 60, 80
+    page = np.full((700, 660, 3), 255, np.uint8)
+    for i in range(7):
+        across, down = 5 if i % 3 == 0 else 1, 5 if i % 2 == 0 else 1
+        cv2.line(page, (left + i * cell, top), (left + i * cell, top + 6 * cell), (40, 40, 40), across)
+        cv2.line(page, (left, top + i * cell), (left + 6 * cell, top + i * cell), (40, 40, 40), down)
+    for row in range(6):
+        for col in range(6):
+            if grid[row][col]:
+                at = (left + col * cell + 27, top + row * cell + 64)
+                cv2.putText(page, str(grid[row][col]), at, cv2.FONT_HERSHEY_DUPLEX, 1.8, (30, 30, 30), 3, cv2.LINE_AA)
+    assert read_image(page).digits.grid == grid

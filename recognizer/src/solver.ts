@@ -4,7 +4,11 @@ export type Grid = number[][];
 
 const MAX_NODES = 100_000;
 
-export const boxSide = (size: number): number => Math.round(Math.sqrt(size));
+/** Rows and columns of a box, by the size of the grid. */
+const BOXES: Record<number, readonly [rows: number, cols: number]> = { 6: [2, 3], 9: [3, 3], 16: [4, 4] };
+
+/** Is a grid of this size read and solved? */
+export const isSize = (size: number): boolean => size in BOXES;
 
 export interface Search {
   found: Grid[];
@@ -76,7 +80,7 @@ const BUDGET_EXHAUSTED = Symbol('budget exhausted');
 /** Find up to `limit` solutions. */
 export function search(grid: Grid, limit: number, maxNodes: number): Search {
   const size = grid.length;
-  const box = boxSide(size);
+  const [boxRows, boxCols] = BOXES[size]; // as many boxes side by side as a box has rows
   const allValues = ((1 << size) - 1) << 1; // bits 1..size
   const rows = new Int32Array(size);
   const cols = new Int32Array(size);
@@ -86,7 +90,7 @@ export function search(grid: Grid, limit: number, maxNodes: number): Search {
   const cells = grid.map((row) => row.slice());
   for (let r = 0; r < size; r++) {
     for (let c = 0; c < size; c++) {
-      const b = Math.floor(r / box) * box + Math.floor(c / box);
+      const b = Math.floor(r / boxRows) * boxRows + Math.floor(c / boxCols);
       const value = cells[r][c];
       if (value === 0) {
         empties.push([r, c, b]);
@@ -209,24 +213,19 @@ export function isValidPlacement(grid: Grid, row: number, col: number, value: nu
     if (k !== col && grid[row][k] === value) return false;
     if (k !== row && grid[k][col] === value) return false;
   }
-  const box = boxSide(n);
-  const r0 = Math.floor(row / box) * box;
-  const c0 = Math.floor(col / box) * box;
-  for (let r = r0; r < r0 + box; r++) {
-    for (let c = c0; c < c0 + box; c++) if ((r !== row || c !== col) && grid[r][c] === value) return false;
+  const [boxRows, boxCols] = BOXES[n];
+  const r0 = Math.floor(row / boxRows) * boxRows;
+  const c0 = Math.floor(col / boxCols) * boxCols;
+  for (let r = r0; r < r0 + boxRows; r++) {
+    for (let c = c0; c < c0 + boxCols; c++) if ((r !== row || c !== col) && grid[r][c] === value) return false;
   }
   return true;
 }
 
-/** Is this a 9x9 or 16x16 grid of 0..size? */
+/** Is this a 6x6, 9x9 or 16x16 grid of 0..size? */
 export function isGrid(grid: unknown): grid is Grid {
   if (!Array.isArray(grid)) return false;
   const n = grid.length;
-  return (n === 9 || n === 16) && grid.every((row) => Array.isArray(row) && row.length === n
+  return isSize(n) && grid.every((row) => Array.isArray(row) && row.length === n
     && row.every((cell) => Number.isInteger(cell) && cell >= 0 && cell <= n));
-}
-
-/** Is this such a grid, without conflicts? */
-export function isValidGrid(grid: unknown): grid is Grid {
-  return isGrid(grid) && !conflicts(grid).length;
 }

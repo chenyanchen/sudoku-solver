@@ -9,7 +9,7 @@ class SudokuGrid(BaseModel):
     """A Sudoku grid."""
 
     cells: list[list[int]] = Field(
-        description="9x9 or 16x16 grid (0 for blanks; in a 16x16 grid 10-16 are the letters A-G)"
+        description="6x6, 9x9 or 16x16 grid (0 for blanks; in a 16x16 grid 10-16 are the letters A-G)"
     )
 
     class Config:
@@ -60,7 +60,7 @@ class RecognizeResponse(BaseModel):
     success: bool = Field(description="Whether recognition was successful")
     message: str = Field(description="Status message")
     grid: list[list[int]] | None = Field(
-        default=None, description="Recognized 9x9 or 16x16 grid (0 for blanks, 10-16 for A-G)"
+        default=None, description="Recognized 6x6, 9x9 or 16x16 grid (0 for blanks, 10-16 for A-G)"
     )
     detected_image: str | None = Field(
         default=None, description="Base64 encoded detected grid image"
@@ -87,8 +87,8 @@ class HealthResponse(BaseModel):
 
     status: str = Field(description="Service status")
     digit_cnn_loaded: bool | None = Field(
-        default=None, description="Whether the 9x9 Digit CNN is loaded and ready"
+        default=None, description="Whether the Digit CNN is loaded and ready"
     )
     digit_cnn_version: str | None = Field(
-        default=None, description="Version of the loaded 9x9 Digit CNN"
+        default=None, description="Version of the loaded Digit CNN"
     )

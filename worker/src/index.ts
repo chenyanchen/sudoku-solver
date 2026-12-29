@@ -58,7 +58,7 @@ function json(data: unknown, status: number, cors: Record<string, string>): Resp
 
 function handleSolve(body: unknown, cors: Record<string, string>): Response {
   const grid = (body as { grid?: { cells?: unknown } } | null)?.grid?.cells;
-  if (!isGrid(grid)) return json({ detail: 'Not a 9x9 or 16x16 grid.' }, 422, cors);
+  if (!isGrid(grid)) return json({ detail: 'Not a 6x6, 9x9 or 16x16 grid.' }, 422, cors);
   const repeated = conflicts(grid);
   if (repeated.length) {
     return json(
@@ -151,7 +151,7 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
   let grid: Grid | null = null;
   if (meta.grid != null) {
     // Allow unsolvable grids (which may contain repeated digits misread) as long as shape & range match.
-    if (!isShapeValidGrid(meta.grid)) {
+    if (!isGrid(meta.grid)) {
       return json({ detail: 'Invalid grid shape' }, 422, cors);
     }
     grid = meta.grid;
@@ -179,16 +179,6 @@ async function handleCreateReading(request: Request, env: Env, cors: Record<stri
     ocrModel,
   });
   return json({ stored: true, token: saved.token }, 200, cors);
-}
-
-function isShapeValidGrid(grid: unknown): grid is Grid {
-  if (!Array.isArray(grid)) return false;
-  const n = grid.length;
-  if (n !== 9 && n !== 16) return false;
-  return grid.every(
-    (row) => Array.isArray(row) && row.length === n
-      && row.every((c) => typeof c === 'number' && Number.isInteger(c) && c >= 0 && c <= n),
-  );
 }
 
 async function handleFeedback(request: Request, env: Env, cors: Record<string, string>): Promise<Response> {
@@ -264,7 +254,7 @@ async function handleAdminRescores(request: Request, env: Env, cors: Record<stri
       version: body.version,
       detector: raw.detector == null ? null : String(raw.detector),
       status: status as 'unique' | 'ambiguous' | 'unsolvable' | null,
-      grid: isShapeValidGrid(raw.grid) ? raw.grid : null,
+      grid: isGrid(raw.grid) ? raw.grid : null,
       latencyMs: typeof raw.latency_ms === 'number' ? raw.latency_ms : 0,
       ocrModel: typeof raw.ocr_model === 'string' ? raw.ocr_model : null,
     });

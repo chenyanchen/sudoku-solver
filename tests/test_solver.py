@@ -237,6 +237,26 @@ def test_16x16_boxes_are_4x4():
     assert is_valid_grid(grid)
 
 
+PUZZLE_6 = [[1, 5, 0, 0, 0, 3], [0, 3, 0, 0, 2, 0], [0, 6, 0, 0, 1, 0], [3, 0, 0, 0, 0, 0], [0, 0, 5, 0, 0, 1], [0, 0, 3, 2, 0, 0]]
+SOLUTION_6 = [[1, 5, 2, 4, 6, 3], [4, 3, 6, 1, 2, 5], [5, 6, 4, 3, 1, 2], [3, 2, 1, 5, 4, 6], [2, 4, 5, 6, 3, 1], [6, 1, 3, 2, 5, 4]]
+
+
+def test_solves_a_6x6_puzzle_uniquely():
+    assert SudokuSolver().solve_unique(PUZZLE_6) == (SOLUTION_6, 1)
+
+
+def test_6x6_boxes_are_two_rows_by_three_columns():
+    grid = [[0] * 6 for _ in range(6)]
+    grid[0][0] = grid[1][2] = 6  # the same box
+    assert conflicts(grid) == [(0, 0), (1, 2)]
+    grid[1][2], grid[1][3] = 0, 6  # the box to its right
+    assert is_valid_grid(grid)
+    grid[1][3], grid[2][1] = 0, 6  # the box below
+    assert is_valid_grid(grid)
+    grid[5][5] = 7
+    assert not is_valid_grid(grid)
+
+
 def test_the_solver_says_what_it_thinks_of_givens_and_leaves_them():
     unique = solve_givens(PUZZLE_16)
     assert unique.status == UNIQUE and unique.givens is PUZZLE_16
