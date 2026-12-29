@@ -9,27 +9,36 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 from ..cv.cell_extractor import CELL_PX
+from ..cv.cage_cnn import DEFAULT_CAGE_CNN_MODEL, CageCnn, rules_shown
+from ..cv.cage_cnn_arch import SIZES as CAGE_SIZES
 from ..cv.grid_cnn import GridCnn
 from ..cv.detector import warp_grid
 from ..models.schemas import (
+    CageModel,
     HealthResponse,
     RecognizeResponse,
+    RulesModel,
     SolveRequest,
     SolveResponse,
 )
 from ..cv.digit_cnn import DigitCnn
 from ..cv.digits import DigitReading, read_digits
-from ..solver.backtracking import AMBIGUOUS, SIZES, UNIQUE, UNSOLVABLE, SudokuSolver, conflicts, is_grid, solve_givens
+from ..solver.backtracking import (
+    AMBIGUOUS, CLASSIC, SIZES, UNIQUE, UNSOLVABLE, Cage, Rules, SudokuSolver, conflicts, doubtful_cages, is_grid,
+    is_rules, solve_givens,
+)
 
 router = APIRouter()
 _DIGIT_CNN: DigitCnn | None = None
 _GRID_CNN: GridCnn | None = None
+_CAGE_CNN: CageCnn | None = None
 _LOGGER = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
@@ -82,7 +91,13 @@ def _get_grid_cnn() -> GridCnn | None:
 class GridReading:
     digits: DigitReading
     warped: np.ndarray  # the grid, upright, CELL_PX per cell
+    rules: Rules | None = CLASSIC  # None: lines and sums that do not fit together
     detector_name: str = "grid_cnn"
+
+    @property
+    def status(self) -> str:
+        """What the solver says; rules that could not be made out leave nothing to solve by."""
+        return solve_givens(self.digits.grid, self.rules).status if self.rules else UNSOLVABLE
 
 
 # Larger images are read at this size. Half the uploads are 12MP photos, and
@@ -101,7 +116,7 @@ def fit_for_reading(image: np.ndarray) -> np.ndarray:
 
 
 def read_image(image: np.ndarray) -> GridReading | None:
-    """Find the grid with the Grid CNN and read its givens; None if it sees no grid of one of SIZES.
+    """Find the grid with the Grid CNN, read its givens and its rules; None if it sees no grid of one of SIZES.
 
     Where the grid is, which way up and how large come from the image alone.
     Whether the givens have a solution is asked afterwards, by whoever solves them.
@@ -112,7 +127,16 @@ def read_image(image: np.ndarray) -> GridReading | None:
     if view is None or view.size not in SIZES:
         return None
     warped = warp_grid(image, view.corners, CELL_PX * view.size)
-    return GridReading(read_digits(_get_digit_cnn(), warped, view.size), warped)
+    rules = rules_shown(*_get_cage_cnn().read(image, view.corners, view.size)) if view.size in CAGE_SIZES else CLASSIC
+    return GridReading(read_digits(_get_digit_cnn(), warped, view.size), warped, rules)
+
+
+def _get_cage_cnn() -> CageCnn:
+    """Load the Cage CNN once."""
+    global _CAGE_CNN
+    if _CAGE_CNN is None:
+        _CAGE_CNN = CageCnn(Path(os.getenv("CAGE_CNN_MODEL_PATH", DEFAULT_CAGE_CNN_MODEL)))
+    return _CAGE_CNN
 
 
 def _get_digit_cnn() -> DigitCnn:
@@ -150,11 +174,18 @@ def solve_sudoku(request: SolveRequest):
     grid = request.grid.cells
     if not is_grid(grid):
         raise HTTPException(422, "Not a 6x6, 9x9 or 16x16 grid.")
-    repeated = conflicts(grid)
-    if repeated:
+    rules = CLASSIC
+    if request.rules:
+        cages = tuple(Cage(tuple(cage.cells), cage.sum) for cage in request.rules.cages)
+        rules = Rules(cages, request.rules.regions and tuple(map(tuple, request.rules.regions)))
+        if not is_rules(rules, len(grid)):
+            raise HTTPException(422, "Invalid cages or regions")
+    repeated, doubtful = conflicts(grid, rules), doubtful_cages(grid, rules.cages)
+    if repeated or doubtful:
         return SolveResponse(
-            success=False, original=grid, solved=None, message="Givens repeat in a row, column or box",
-            status=UNSOLVABLE, conflicts=[[r, c] for r, c in repeated],
+            success=False, original=grid, solved=None, status=UNSOLVABLE,
+            message="Givens repeat in a row, column or box" if repeated else "No digits add up to the sum of a cage",
+            conflicts=[[r, c] for r, c in repeated], doubtful=doubtful,
         )
 
     # A puzzle with several solutions is still solved by each of them, but the
@@ -162,13 +193,13 @@ def solve_sudoku(request: SolveRequest):
     # are reported, so the uploader does not copy a value the app calls a
     # mistake (some apps' hardest puzzles are ambiguous; so is a reading that
     # missed givens).
-    solver = SudokuSolver()
+    solver = SudokuSolver(rules=rules)
     found, count = solver.solve_unique(grid)
     solved = found or solver.solve(grid)
     if solved is None:
         return SolveResponse(
             success=False, original=grid, solved=None, message="Puzzle has no solution",
-            status=UNSOLVABLE, conflicts=[],
+            status=UNSOLVABLE, conflicts=[], doubtful=[],
         )
     # solve_unique counts an exhausted node budget as a second solution; an
     # empty list proves there is none.
@@ -231,7 +262,6 @@ def recognize_sudoku(
             success=False,
             message="Could not detect a Sudoku grid in the image.",
         )
-    status = solve_givens(result.grid).status
     return RecognizeResponse(
         success=True,
         message=f"Recognized {result.givens} givens",
@@ -241,5 +271,9 @@ def recognize_sudoku(
         confidence=result.metadata["average_confidence"],
         digit_cnn_version=result.metadata["model_version"],
         digits_latency_ms=sum(result.timing.values()),
-        status=status,
+        rules=reading.rules and RulesModel(
+            cages=[CageModel(cells=list(cage.cells), sum=cage.sum) for cage in reading.rules.cages],
+            regions=reading.rules.regions and [list(row) for row in reading.rules.regions],
+        ),
+        status=reading.status,
     )

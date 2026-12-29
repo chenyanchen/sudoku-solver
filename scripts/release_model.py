@@ -2,7 +2,7 @@
 
 Usage:
     uv run python scripts/release_model.py digit-cnn --run-id <id> --version <YYYYMMDD.N>
-    uv run python scripts/release_model.py grid-cnn --run-id <id> --version <YYYYMMDD.N>
+    uv run python scripts/release_model.py {grid-cnn,cage-cnn} --run-id <id> --version <YYYYMMDD.N>
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -101,7 +102,7 @@ def _write_release_metadata(
 
 
 def _gate(candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
-    """Fail unless the web path reads every labeled image exactly, in Python and in the browser.
+    """Fail unless the web path reads every labeled image exactly, as the classic Sudoku it is, in Python and in the browser.
 
     So each image added to the labels is protected from then on. The test set
     stays out: deciding releases on it would tune the models to it.
@@ -122,125 +123,78 @@ def _gate(candidate: dict[str, str], tmpdir: Path) -> dict[str, object]:
     }
 
 
-def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
-    client = MlflowClient()
-    run = client.get_run(run_id)
-
-    history = client.get_metric_history(run_id, "score")
-    score = max((metric.value for metric in history), default=0.0)
-    training_version = run.data.params.get("version")
-
-    print("Digit CNN Release")
+def _release(
+    name: str, run: Run, release_version: str, release_git: dict[str, str], metric_name: str, metric_value: float,
+    extra: Callable[[MlflowClient, Path, Path], dict[str, object]] = lambda client, model, tmpdir: {},
+) -> int:
+    """Export the checkpoint of `run` as models/releases/sudoku_<name>_<version>.onnx, and make it current if it passes the gate."""
+    run_id = run.info.run_id
+    print(f"{name} release")
     print(f"  Run ID:  {run_id}")
-    print(f"  Score:   {score:.4f}")
+    print(f"  {metric_name}: {metric_value:.4f}")
     print(f"  Version: {release_version}")
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        # Find and download the .pt artifact
-        client = MlflowClient()
-        artifacts = client.list_artifacts(run_id)
-        pt_artifacts = [a.path for a in artifacts if a.path.endswith(".pt")]
-        if not pt_artifacts:
+    client = MlflowClient()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmpdir = Path(tmp)
+        checkpoints = [a.path for a in client.list_artifacts(run_id) if a.path.endswith(".pt")]
+        if not checkpoints:
             raise SystemExit(f"No .pt artifact found in run {run_id}")
-
-        local_path = client.download_artifacts(run_id, pt_artifacts[0], tmpdir)
-        pt_path = Path(local_path)
-
-        # Run export
-        output_path = RELEASES_DIR / f"sudoku_digit_cnn_{release_version}.onnx"
+        checkpoint = client.download_artifacts(run_id, checkpoints[0], tmp)
+        output_path = RELEASES_DIR / f"sudoku_{name}_{release_version}.onnx"
         if output_path.exists():
             raise SystemExit(f"Release already exists: {output_path}")
         result = subprocess.run(
-            [
-                sys.executable, str(REPO_ROOT / "scripts" / "export_digit_cnn_onnx.py"),
-                "--checkpoint", str(pt_path),
-                "--output", str(output_path),
-            ],
+            [sys.executable, str(REPO_ROOT / "scripts" / f"export_{name}_onnx.py"),
+             "--checkpoint", str(checkpoint), "--output", str(output_path)],
             cwd=str(REPO_ROOT),
         )
         if result.returncode != 0:
             raise SystemExit(f"ONNX export failed with code {result.returncode}")
 
-        gate = _gate({"DIGIT_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
-
-        split_path = Path(client.download_artifacts(run_id, "split.json", tmpdir))
-        val_images = json.loads(split_path.read_text())["val"]
-
+        gate = _gate({f"{name.upper()}_MODEL_PATH": str(output_path)}, tmpdir)
         _write_release_metadata(
-            artifact_path=output_path,
-            model_type="digit_cnn",
-            model_version=release_version,
-            run=run,
-            metric_name="score",
-            metric_value=score,
-            release_git=release_git,
-            extra={
-                "training_version": training_version,
-                "val_images": val_images,
-                "release_gate": gate,
-            },
+            artifact_path=output_path, model_type=name, model_version=release_version, run=run,
+            metric_name=metric_name, metric_value=metric_value, release_git=release_git,
+            extra={"training_version": run.data.params.get("version"), "release_gate": gate,
+                   **extra(client, output_path, tmpdir)},
         )
-        _replace_release(RELEASES_DIR / "sudoku_digit_cnn.onnx", output_path)
-
+        _replace_release(RELEASES_DIR / f"sudoku_{name}.onnx", output_path)
     print(f"  Output:  {output_path}")
     return 0
+
+
+def release_digit_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
+    client = MlflowClient()
+    score = max((metric.value for metric in client.get_metric_history(run_id, "score")), default=0.0)
+
+    def val_images(client: MlflowClient, model: Path, tmpdir: Path) -> dict[str, object]:
+        split = Path(client.download_artifacts(run_id, "split.json", str(tmpdir)))
+        return {"val_images": json.loads(split.read_text())["val"]}
+
+    return _release("digit_cnn", client.get_run(run_id), release_version, release_git, "score", score, val_images)
 
 
 def release_grid_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
-    client = MlflowClient()
-    run = client.get_run(run_id)
+    run = MlflowClient().get_run(run_id)
+    return _release("grid_cnn", run, release_version, release_git, "warp_iou", run.data.metrics.get("warp_iou", 0.0))
 
-    warp_iou = run.data.metrics.get("warp_iou", 0.0)
 
-    print("Grid CNN Release")
-    print(f"  Run ID:    {run_id}")
-    print(f"  warp_iou:  {warp_iou:.4f}")
-    print(f"  Version:   {release_version}")
+def release_cage_cnn(run_id: str, release_version: str, release_git: dict[str, str]) -> int:
+    run = MlflowClient().get_run(run_id)
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        artifacts = client.list_artifacts(run_id)
-        pt_artifacts = [a.path for a in artifacts if a.path.endswith(".pt")]
-        if not pt_artifacts:
-            raise SystemExit(f"No .pt artifact found in run {run_id}")
+    def variants(client: MlflowClient, model: Path, tmpdir: Path) -> dict[str, object]:
+        """How it reads real variants. They are too few for a gate: the labeled images show no cages, and it must see none."""
+        result = tmpdir / "variants.json"
+        subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "eval_cage_cnn.py"), "--model", str(model),
+                        "--output-json", str(result)], cwd=REPO_ROOT, check=True)
+        return {"variants": json.loads(result.read_text())["aggregate"]}
 
-        local_path = client.download_artifacts(run_id, pt_artifacts[0], tmpdir)
-        pt_path = Path(local_path)
-
-        output_path = RELEASES_DIR / f"sudoku_grid_cnn_{release_version}.onnx"
-        if output_path.exists():
-            raise SystemExit(f"Release already exists: {output_path}")
-        result = subprocess.run(
-            [
-                sys.executable, str(REPO_ROOT / "scripts" / "export_grid_cnn_onnx.py"),
-                "--checkpoint", str(pt_path),
-                "--output", str(output_path),
-            ],
-            cwd=str(REPO_ROOT),
-        )
-        if result.returncode != 0:
-            raise SystemExit(f"ONNX export failed with code {result.returncode}")
-
-        gate = _gate({"GRID_CNN_MODEL_PATH": str(output_path)}, Path(tmpdir))
-
-        _write_release_metadata(
-            artifact_path=output_path,
-            model_type="grid_cnn",
-            model_version=release_version,
-            run=run,
-            metric_name="warp_iou",
-            metric_value=warp_iou,
-            release_git=release_git,
-            extra={"training_version": run.data.params.get("version"), "release_gate": gate},
-        )
-        _replace_release(RELEASES_DIR / "sudoku_grid_cnn.onnx", output_path)
-
-    print(f"  Output:  {output_path}")
-    return 0
+    return _release("cage_cnn", run, release_version, release_git, "best_score", run.data.metrics.get("best_score", 0.0), variants)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Release model from MLflow")
-    parser.add_argument("model", choices=["digit-cnn", "grid-cnn"], help="Model type to release")
+    parser.add_argument("model", choices=["digit-cnn", "grid-cnn", "cage-cnn"], help="Model type to release")
     parser.add_argument(
         "--version",
         required=True,
@@ -256,9 +210,8 @@ def main() -> int:
 
     use_repo_mlruns()
     release_git, _ = git_state(args.allow_dirty)
-    if args.model == "digit-cnn":
-        return release_digit_cnn(args.run_id, args.version, release_git)
-    return release_grid_cnn(args.run_id, args.version, release_git)
+    release = {"digit-cnn": release_digit_cnn, "grid-cnn": release_grid_cnn, "cage-cnn": release_cage_cnn}[args.model]
+    return release(args.run_id, args.version, release_git)
 
 
 if __name__ == "__main__":

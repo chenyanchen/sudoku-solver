@@ -61,7 +61,8 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_a": "Yes. No sign-up, no ads.",
         "faq_images_q": "Which images work?",
         "faq_images_a": "Screenshots and photos of printed puzzles, including photos taken at an angle or of a "
-                        "screen, of 6×6, 9×9 and 16×16 puzzles. The whole grid must be visible and in focus. "
+                        "screen, of 6×6, 9×9 and 16×16 puzzles, killer and jigsaw Sudoku included (6×6 and 9×9). "
+                        "The whole grid must be visible and in focus. "
                         "Handwritten digits are not read reliably yet.",
         "faq_wrong_q": "Why is a digit wrong?",
         "faq_wrong_a": "Glare, blur or an unusual font can make a digit hard to read. Compare the recognized "
@@ -71,10 +72,10 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_rate_a": "The share of distinct uploaded images that the current version solves without corrections. "
                       "After every update we read all of them again, so it shows what the solver can do now.",
         "faq_privacy_q": "What do you store?",
-        "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits you corrected. "
+        "faq_privacy_a": "Your image, whether it was solved, how long it took, and any digits or cage sums you corrected. "
                          "No IP address and no file name. Images are used only to improve recognition "
                          "and are never published.",
-        "footer": "Recognition: a Grid CNN and a Digit CNN, running in your browser.",
+        "footer": "Recognition: a Grid CNN, a Digit CNN and a Cage CNN, running in your browser.",
         "how_link": "How the recognition works",
     },
     "zh": {
@@ -107,7 +108,7 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_free_q": "免费吗？",
         "faq_free_a": "免费，无需注册，没有广告。",
         "faq_images_q": "什么样的图片可以识别？",
-        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。6×6、9×9、16×16 的题目都可以。需要完整拍到网格并且清晰对焦。"
+        "faq_images_a": "截图，以及印刷数独的照片，包括斜拍的照片和翻拍屏幕的照片。6×6、9×9、16×16 的题目都可以，也支持 6×6 和 9×9 的杀手数独与锯齿数独。需要完整拍到网格并且清晰对焦。"
                         "手写数字暂时还不能可靠识别。",
         "faq_wrong_q": "为什么有数字识别错了？",
         "faq_wrong_a": "反光、模糊或少见的字体都会让数字难以识别。请对照原图检查识别出的题目，"
@@ -115,9 +116,9 @@ TEXT: dict[str, dict[str, str]] = {
         "faq_rate_q": "解出率是什么？",
         "faq_rate_a": "所有上传过的不同图片中，当前版本无需修改就能解出的比例。每次更新后，我们会用新版本把所有图片重新识别一遍，所以它反映的是现在的识别能力。",
         "faq_privacy_q": "你们会保存什么？",
-        "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字。不记录 IP 地址和文件名。"
+        "faq_privacy_a": "你上传的图片、是否解出、耗时，以及你改正过的数字和笼子的和。不记录 IP 地址和文件名。"
                          "图片只用于改进识别，不会公开。",
-        "footer": "识别：Grid CNN 与 Digit CNN，运行在你的浏览器中。",
+        "footer": "识别：Grid CNN、Digit CNN 与 Cage CNN，运行在你的浏览器中。",
         "how_link": "识别是怎么做的",
     },
 }
@@ -136,18 +137,25 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "digitsOnly": "Cells accept only digits 1–{max} (leave blank for empty).",
         "symbolsOnly16": "Cells accept only 1–9 and A–G (leave blank for empty).",
         "noSolution": "These digits have no solution. Check them against your image.",
+        "noSolutionCages": "This puzzle has no solution. Check the digits, the cages and their sums against your image.",
+        "doubtful": "No digits add up to the sums in red: those in a cage are all different. Check them against your image.",
+        "unsupported": "This looks like a Sudoku variant whose extra rules could not be made out, so it cannot be solved yet. If it is a classic Sudoku after all, solve it as one.",
+        "solveClassic": "Solve as a classic Sudoku",
         "ambiguous": "These digits have more than one solution; this is one of them. The {count} hatched cells differ between solutions, so your app may expect other values there; the rest are certain. If a digit was missed, add it and solve again.",
         "ambiguousUnknown": "These digits have more than one solution; this is one of them, and your app may expect another. If a digit was missed, add it and solve again.",
         "undeterminedCell": "Differs between solutions",
         "conflicts": "The digits in red repeat in a row, column or box. Check them against your image.",
+        "conflictsCages": "The digits in red repeat in a row, column, box or cage. Check them against your image.",
         "network": "Could not reach the server: {error}",
         "cell": "Row {row}, column {col}",
+        "cageSum": "Sum of the cage at row {row}, column {col}",
         "manualTitle": "Your puzzle",
         "manualHint": "Type the given digits; arrow keys move between cells.",
         "manualHint16": "Type the givens (1–9, A–G); arrow keys move between cells.",
         "manualSolve": "Solve",
         "recognizedTitle": "Recognized puzzle",
         "recognizedHint": "Misread a digit? Click a cell to fix it, then solve again.",
+        "recognizedHintCages": "Misread a digit or a cage's sum? Click it to fix it, then solve again.",
         "resolve": "Solve with my corrections",
         "tooFewGivens": "Enter at least 17 digits: a puzzle with fewer has more than one solution.",
         "shareText": "Solved with Sudoku Solver: photo in, solution out.",
@@ -166,18 +174,25 @@ JS_TEXT: dict[str, dict[str, str]] = {
         "digitsOnly": "格子只能填 1–{max}（空格留空）。",
         "symbolsOnly16": "格子只能填 1–9 和 A–G（空格留空）。",
         "noSolution": "这些数字无解，请对照原图检查。",
+        "noSolutionCages": "这道题无解，请对照原图检查数字、笼子和它们的和。",
+        "doubtful": "标红的和凑不出来：同一个笼子里的数字各不相同。请对照原图检查。",
+        "unsupported": "这看起来是一种变体数独，但没能读清它的附加规则，暂不支持求解。如果它其实是普通数独，可以按普通数独求解。",
+        "solveClassic": "按普通数独求解",
         "ambiguous": "这些数字不止一个解，这里显示其中一个。画斜线的 {count} 格在不同解中取值不同，你的 App 可能要求别的数字；其余格子是确定的。如有漏读的数字，补上后再求解。",
         "ambiguousUnknown": "这些数字不止一个解，这里显示其中一个，你的 App 可能要求别的数字。如有漏读的数字，补上后再求解。",
         "undeterminedCell": "不同解中取值不同",
         "conflicts": "标红的数字在同一行、列或宫里重复了，请对照原图检查。",
+        "conflictsCages": "标红的数字在同一行、列、宫或笼子里重复了，请对照原图检查。",
         "network": "无法连接服务器：{error}",
         "cell": "第 {row} 行，第 {col} 列",
+        "cageSum": "第 {row} 行第 {col} 列处笼子的和",
         "manualTitle": "你的题目",
         "manualHint": "输入题目给出的数字，方向键可在格子间移动。",
         "manualHint16": "输入题目给出的 1–9 和 A–G，方向键可在格子间移动。",
         "manualSolve": "求解",
         "recognizedTitle": "识别出的题目",
         "recognizedHint": "有数字识别错了？点击格子改正，再重新求解。",
+        "recognizedHintCages": "有数字或笼子的和识别错了？点击改正，再重新求解。",
         "resolve": "按我的修改求解",
         "tooFewGivens": "请至少输入 17 个数字：少于 17 个的题目不止一个解。",
         "shareText": "用数独求解器解出来的：拍张照，答案就出来了。",
@@ -249,13 +264,13 @@ ARTICLE_TEXT: dict[str, dict[str, dict[str, str]]] = {
     "how-it-works": {
         "en": {
             "title": "How a Photo Becomes a Solved Sudoku – Sudoku Solver",
-            "description": "A Grid CNN finds the grid, a 38K-parameter Digit CNN reads its cells, and only "
+            "description": "A Grid CNN finds the grid, a 63K-parameter Digit CNN reads its cells, and only "
                            "then does the solver look at them: how Sudoku Solver reads photos and screenshots.",
             "back": "Solve a Sudoku",
         },
         "zh": {
             "title": "一张照片如何变成解好的数独 – 数独求解器",
-            "description": "Grid CNN 找网格，3.8 万参数的 Digit CNN 读数字，读完才交给求解器："
+            "description": "Grid CNN 找网格，6.3 万参数的 Digit CNN 读数字，读完才交给求解器："
                            "数独求解器是怎样识别照片和截图的。",
             "back": "去解一道数独",
         },

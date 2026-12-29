@@ -26,17 +26,22 @@
                 <p>The network does not look at a cell in isolation; it also takes in the rest of the grid. A very small 3 is a player’s pencil mark in a grid of large digits, and part of the puzzle in a grid where all digits are that small.</p>
                 <p>It was trained on our own labeled screenshots and photos, and learned the letters from synthetic 16×16 grids. Training makes things hard on purpose: corners are moved, images dimmed and blurred, windows cover parts of digits, and ornaments like shells lie in blank cells. Where so little of a digit is left that a person could not read it either, the cell is left out, so that the network does not learn to guess.</p>
 
-                <h2>4. Solve, without touching the digits</h2>
+                <h2>4. Read the rules of a variant</h2>
+                <p>A killer Sudoku has cages, groups of cells whose digits add up to a small printed number, and a jigsaw has irregular regions in place of the boxes. A third network looks at the straightened grid and says, for each pair of neighbouring cells, whether a line of a cage or a region runs between them, and which sum stands in the corner of each cell.</p>
+                <p>Killers and jigsaws make up less than one in a hundred of the images we receive, far too few to learn from. So this network learned from 16,000 grids that we drew ourselves, in random colours, fonts and line styles, and then photographed in software: bent, blurred and lit unevenly. From real classic puzzles it learned what a grid without any cages looks like. The few real variants only serve to check it.</p>
+                <p>If the lines and sums do not fit together, the page says that it could not make out the rules. It does not present the solution of a classic Sudoku that the puzzle is not.</p>
+
+                <h2>5. Solve, without touching the digits</h2>
                 <p>We used to let the solver judge the reading: digits with exactly one solution were trusted, and if there was none, it searched for a small change that led to one. We dropped that. A puzzle can be printed with several solutions, and an app screenshot can hold a player’s mistake; both can be read perfectly. A change that happens to make a puzzle solvable is a guess about the image made without looking at it.</p>
-                <p>So the digits you see are the ones the network saw, and the solver takes them as they are. If there are several solutions, it shows one and hatches the cells that differ between them. If a digit repeats in a row, column or box, those cells turn red for you to check.</p>
+                <p>So the digits you see are the ones the network saw, and the solver takes them as they are. If there are several solutions, it shows one and hatches the cells that differ between them. If a digit repeats in a row, column, box or cage, or no digits add up to a cage’s sum, those turn red for you to check.</p>
                 <p>The solver itself is a backtracking search over bitmasks that always fills the cell with the fewest legal digits first. A typical puzzle takes well under a millisecond.</p>
 
-                <h2>5. How we keep it honest</h2>
+                <h2>6. How we keep it honest</h2>
                 <ul>
                     <li>A new model is released only if every labeled image is read exactly. An image that once failed and was fixed stays fixed.</li>
                     <li>A separate test set of photos and screenshots is never used for training or for picking models. It is only measured.</li>
                     <li>The page shows the solve rate over all distinct uploaded images, failures included, as read by the current version: every image is read again after each update.</li>
                     <li>When a digit is wrong you can fix it and solve again. Corrections become training data.</li>
                 </ul>
-                <p>It still struggles with handwritten digits, heavy blur, and grids that are cut off at the edge of the photo. If one of your puzzles fails, uploading it helps: it is exactly the kind of image the next model needs.</p>
+                <p>It still struggles with handwritten digits, heavy blur, grids that are cut off at the edge of the photo, and cages that differ only in their colour. If one of your puzzles fails, uploading it helps: it is exactly the kind of image the next model needs.</p>
                 <p>The code is open source on <a href="https://github.com/chenyanchen/sudoku-solver">GitHub</a>.</p>

@@ -28,10 +28,25 @@ class SudokuGrid(BaseModel):
         }
 
 
+class CageModel(BaseModel):
+    """A killer's cage: different digits that add up to a sum."""
+
+    cells: list[tuple[int, int]] = Field(description="The [row, col] of its cells")
+    sum: int = Field(description="The sum of its digits")
+
+
+class RulesModel(BaseModel):
+    """What a variant adds to rows and columns; without either it is a classic Sudoku."""
+
+    cages: list[CageModel] = Field(default=[], description="A killer's cages")
+    regions: list[list[int]] | None = Field(default=None, description="A jigsaw's regions: for each cell, which it is in")
+
+
 class SolveRequest(BaseModel):
     """Request to solve a Sudoku grid."""
 
     grid: SudokuGrid = Field(description="The Sudoku puzzle to solve")
+    rules: RulesModel | None = Field(default=None, description="Cages and regions, for a killer or a jigsaw")
 
 
 class SolveResponse(BaseModel):
@@ -51,6 +66,9 @@ class SolveResponse(BaseModel):
         default=None,
         description="When unsolvable: the [row, col] of every given that is in its row, column or box twice; "
         "empty if none is",
+    )
+    doubtful: list[int] | None = Field(
+        default=None, description="When unsolvable: the cages, by their place in the request, whose sum no digits reach",
     )
 
 
@@ -76,6 +94,9 @@ class RecognizeResponse(BaseModel):
     )
     digits_latency_ms: float | None = Field(
         default=None, description="Time the digits took to read, in milliseconds"
+    )
+    rules: RulesModel | None = Field(
+        default=None, description="Cages and regions, if the image shows any; null if they could not be made out"
     )
     status: str | None = Field(
         default=None, description="What the solver says of the givens: unique, ambiguous (several solutions) or unsolvable"

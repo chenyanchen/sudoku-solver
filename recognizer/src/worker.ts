@@ -3,7 +3,7 @@
 // immediately without waiting for WASM/ONNX downloads.
 //
 //   {load: true}         -> {ready: ms} when it can read
-//   {id, solve: Grid}    -> {id, solved: SolvePayload}
+//   {id, solve: Grid, rules?: Rules} -> {id, solved: Answer}
 //   {id, file: Blob}     -> {id, ms, reading, status, preview, width, height, digitCnnVersion} or {id, error}
 
 /// <reference lib="webworker" />
@@ -14,7 +14,7 @@ import { opencv, scoped, setOpenCV, warpGrid, type Mat } from './cv.ts';
 import { decodeImage } from './image.ts';
 import { modelOf, type Model, type Models } from './model.ts';
 import { MAX_READ_SIDE, readImage, type GridReading } from './read.ts';
-import { conflicts, solve, solveUnique, statusOf, undeterminedCells, type Grid } from './solver.ts';
+import { answer as answerOf, statusOf, type Grid, type Rules } from './solver.ts';
 
 /** Set by build.mjs: URLs relative to this script. */
 declare const ASSETS: {
@@ -46,10 +46,11 @@ async function load(): Promise<Models> {
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.wasmPaths = { wasm: url(ASSETS.ort) };
   const opencvReady = cvFactory({ locateFile: () => url(ASSETS.opencv) }).then(setOpenCV);
-  const [digit, grid] = await Promise.all([
-    loadModel(ASSETS.models.digit), loadModel(ASSETS.models.grid), opencvReady,
+  const { models } = ASSETS;
+  const [digit, grid, cage] = await Promise.all([
+    loadModel(models.digit), loadModel(models.grid), loadModel(models.cage), opencvReady,
   ]);
-  return { digit, grid };
+  return { digit, grid, cage };
 }
 
 let loading: Promise<Models> | null = null;
@@ -60,23 +61,6 @@ function loaded(): Promise<Models> {
     throw error;
   });
   return loading;
-}
-
-function solveGrid(grid: Grid) {
-  const repeated = conflicts(grid);
-  if (repeated.length) {
-    return { success: false, original: grid, solved: null, status: 'unsolvable' as const, conflicts: repeated };
-  }
-  const { solution: unique, count } = solveUnique(grid);
-  const solved = unique ?? solve(grid);
-  if (!solved) {
-    return { success: false, original: grid, solved: null, status: 'unsolvable' as const, conflicts: [] };
-  }
-  const undetermined = count > 1 ? undeterminedCells(grid, solved) : [];
-  if (undetermined === null || undetermined.length > 0) {
-    return { success: true, original: grid, solved, status: 'ambiguous' as const, undetermined };
-  }
-  return { success: true, original: grid, solved, status: 'unique' as const };
 }
 
 function renderPreview(image: Mat, reading: GridReading): { width: number; height: number; rgba: Uint8ClampedArray } {
@@ -106,7 +90,8 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
       const height = image.rows;
       const reading = await readImage(models, image);
       const ms = performance.now() - start;
-      const status = reading && statusOf(reading.digits.grid);
+      // Rules that could not be made out leave nothing to solve by.
+      const status = reading && (reading.rules ? statusOf(reading.digits.grid, reading.rules) : 'unsolvable');
       const preview = reading ? renderPreview(image, reading) : null;
       const digitCnnVersion = ASSETS.models.digit.version;
       const transfer = preview ? [preview.rgba.buffer] : [];
@@ -122,9 +107,9 @@ async function answer({ id, file }: { id?: number; file?: Blob }): Promise<void>
 // One recognition at a time: OpenCV's heap holds the images being read.
 // Pure-TS `solve` requests bypass the queue and model downloads.
 let queue = Promise.resolve();
-self.onmessage = ({ data }: MessageEvent<{ id?: number; file?: Blob; load?: boolean; solve?: Grid }>) => {
+self.onmessage = ({ data }: MessageEvent<{ id?: number; file?: Blob; load?: boolean; solve?: Grid; rules?: Rules }>) => {
   if (data?.solve) {
-    self.postMessage({ id: data.id, solved: solveGrid(data.solve) });
+    self.postMessage({ id: data.id, solved: answerOf(data.solve, data.rules) });
     return;
   }
   queue = queue.then(() => answer(data));

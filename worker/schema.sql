@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS corrections (
     id INTEGER PRIMARY KEY,
     reading_id INTEGER NOT NULL REFERENCES readings (id),
     created_at TEXT NOT NULL,
-    grid TEXT NOT NULL
+    grid TEXT NOT NULL,
+    rules TEXT  -- cages and regions, only if the uploader changed them; databases from before: ALTER TABLE corrections ADD COLUMN rules TEXT
 );
 
 CREATE TABLE IF NOT EXISTS rescores (

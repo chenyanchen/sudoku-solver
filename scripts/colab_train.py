@@ -1,4 +1,4 @@
-"""Train the Digit CNN or the Grid CNN on a Colab GPU runtime created by the Colab CLI.
+"""Train the Digit CNN, the Grid CNN or the Cage CNN on a Colab GPU runtime created by the Colab CLI.
 
 One command: create a runtime, clone HEAD (commits that are not on GitHub go
 along as a git bundle, so nothing has to be pushed), pull training images from
@@ -63,6 +63,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
 SYNTH_16 = "assets/synth_16x16"
+SYNTH_CAGE = "assets/synth_cage_v2"  # scripts/synth_cage_cnn_data.py output
 SYNTH_GRID = "assets/synth_corner_v5"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
@@ -77,6 +78,7 @@ class Kind:
     patience: int
     val_ratio: float
     splits: tuple[str, ...]
+    evaluate: str = "scripts/eval_recognition.py"  # what scores each seed on this machine
 
 
 KINDS = {
@@ -90,6 +92,9 @@ KINDS = {
                        f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
                        "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
                        ("train", SYNTH_GRID)),
+    "cage-cnn": Kind("sudoku-cage-cnn", f"scripts/train_cage_cnn.py --synth data/{SYNTH_CAGE} --workers 3",
+                     "scripts/export_cage_cnn_onnx.py", "CAGE_CNN_MODEL_PATH", "cage-cnn", 40, 40, 0.1,
+                     ("train", SYNTH_CAGE), "scripts/eval_cage_cnn.py"),
 }
 
 
@@ -317,10 +322,10 @@ def gate(out_dir: Path, seeds: list[int], kind: Kind) -> None:
         model = out_dir / f"seed{seed}.onnx"
         if model.exists():
             with (out_dir / f"seed{seed}_gate.log").open("w") as f:
+                options = (["--model", str(model)] if kind.release == "cage-cnn" else
+                           ["--strict", "--digit-cnn", str(released if kind.release == "grid-cnn" else model)])
                 running[seed] = subprocess.Popen(
-                    [sys.executable, "scripts/eval_recognition.py", "--strict",
-                     "--digit-cnn", str(released if kind.release == "grid-cnn" else model),
-                     "--output-json", str(out_dir / f"seed{seed}_gate.json")],
+                    [sys.executable, kind.evaluate, *options, "--output-json", str(out_dir / f"seed{seed}_gate.json")],
                     cwd=REPO_ROOT, env={**os.environ, "DIGIT_CNN_MODEL_PATH": str(released), kind.model_env: str(model)},
                     stdout=f, stderr=subprocess.STDOUT,
                 )
@@ -372,9 +377,10 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
         gate_path = out_dir / f"seed{seed}_gate.json"
         result = "no result"
         if gate_path.exists():
-            g = json.loads(gate_path.read_text())["aggregate"]
-            ok = g["grid_exact"] == g["images"]
-            result = (f"{'PASS' if ok else 'FAIL'} {g['grid_exact']}/{g['images']}"
+            scores = json.loads(gate_path.read_text())
+            g = scores["aggregate"]
+            ok = g.get("grid_exact") == g.get("images")
+            result = scores.get("summary") or (f"{'PASS' if ok else 'FAIL'} {g['grid_exact']}/{g['images']}"
                       f" fp {g['false_positive_blank']} miss {g['givens_total'] - g['givens_hit']}")
         if run is None:
             print(f"{seed:>7} {'(no run)':32} {'':>6} {'':>9} {'':>7} {wall.get(seed, ''):>6}  {result}")
@@ -400,11 +406,11 @@ def main() -> int:
                         " do not fit in the 12 GB of a standard T4 VM (2 vCPUs)")
     parser.add_argument("--parallel", type=int, default=3,
                         help="Seeds trained at once; use 1 or 2 with --no-high-mem")
-    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (grid-cnn)")
+    parser.add_argument("--epochs", type=int, help="Default: 60 (digit-cnn), 80 (grid-cnn), 40 (cage-cnn)")
     parser.add_argument("--patience", type=int, help="Default: as many as --epochs' default")
     parser.add_argument("--val-ratio", type=float,
-                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (grid-cnn)")
-    parser.add_argument("--arch", help="Another architecture than the training script's default (see digit_cnn_arch.py, grid_cnn_arch.py)")
+                        help="Puzzles held out to pick the checkpoint. Default: 0.05 (digit-cnn), 0.1 (the others)")
+    parser.add_argument("--arch", help="Another architecture than the training script's default (see backend/cv/*_cnn_arch.py)")
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()

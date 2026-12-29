@@ -105,6 +105,8 @@ def find_fonts(extra_dirs: list[Path] | None = None, font_dirs: list[Path] | Non
 
 
 class Renderer:
+    max_blur = 2.0  # of a picture, in pixels
+
     def __init__(self, rng: np.random.Generator, fonts: list[Path]):
         self.rng = rng
         self.fonts = fonts
@@ -582,7 +584,7 @@ class Renderer:
                 wave = np.sin((xx * math.cos(theta) + yy * math.sin(theta)) * 2 * math.pi / period)
                 f *= (1 + self.u(0.04, 0.15) * wave)[..., None]
         if self.p(0.4 if photo else 0.1):
-            k = self.u(0.4, 2.0)
+            k = self.u(0.4, self.max_blur)
             f = cv2.GaussianBlur(f, (0, 0), k)
         if photo or self.p(0.2):
             f += self.rng.normal(0, self.u(1, 10 if photo else 3), f.shape).astype(np.float32)

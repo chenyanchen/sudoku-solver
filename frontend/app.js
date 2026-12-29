@@ -20,17 +20,70 @@ function parseSymbol(text, size) {
     return index >= 0 && index < size ? index + 1 : 0;
 }
 
-// Cell classes that draw the thicker lines between boxes.
-function boxClasses(cell, row, col, size) {
+// The region of each cell: a jigsaw's, or the boxes. `rules` are the recognizer's (recognizer/src/solver.ts).
+function regionsOf(rules, size) {
     const [boxRows, boxCols] = BOXES[size];
-    if (col % boxCols === boxCols - 1 && col < size - 1) cell.classList.add('box-right');
-    if (row % boxRows === boxRows - 1 && row < size - 1) cell.classList.add('box-bottom');
+    return rules.regions || Array.from({ length: size }, (_, r) => Array.from({ length: size }, (_, c) =>
+        Math.floor(r / boxRows) * boxRows + Math.floor(c / boxCols)));
 }
+
+// Cell classes that draw the thicker lines between regions.
+function boxClasses(cell, row, col, regions) {
+    const last = regions.length - 1;
+    if (col < last && regions[row][col] !== regions[row][col + 1]) cell.classList.add('box-right');
+    if (row < last && regions[row][col] !== regions[row + 1][col]) cell.classList.add('box-bottom');
+}
+
+// The outline of a cage as an SVG path, in cells: a little inside its cells, clear of its neighbours'.
+function cagePath(cells) {
+    const inset = 0.08;
+    const has = (row, col) => cells.some(([r, c]) => r === row && c === col);
+    let path = '';
+    for (const [row, col] of cells) {
+        for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+            if (has(row + dr, col + dc)) continue;
+            // An outer corner stops short, an inner one runs on to the neighbour's line.
+            const [start, end] = [-1, 1].map((along) => {
+                const [r, c] = dr ? [row, col + along] : [row + along, col];
+                const off = !has(r, c) ? inset : has(r + dr, c + dc) ? -inset : 0;
+                return (dr ? col : row) + (along < 0 ? off : 1 - off);
+            });
+            const across = (dr ? row : col) + 0.5 + (dr + dc) * (0.5 - inset);
+            path += dr ? `M${start} ${across}H${end}` : `M${across} ${start}V${end}`;
+        }
+    }
+    return path;
+}
+
+// The cell that shows a cage's sum: the first in reading order.
+const sumCell = (cage) => cage.cells.reduce((a, b) => (b[0] < a[0] || (b[0] === a[0] && b[1] < a[1]) ? b : a));
 
 function layoutGrid(container, size) {
     container.innerHTML = '';
     container.style.gridTemplateColumns = `repeat(${size}, minmax(0, 1fr))`;
     container.dataset.size = size;
+}
+
+// Draws the cages over the cells of a grid; `sumElement` makes what shows a cage's sum.
+function drawCages(container, cages, size, sumElement) {
+    container.classList.toggle('with-cages', Boolean(cages && cages.length));
+    if (!cages || !cages.length) return;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'cages');
+    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', cages.map((cage) => cagePath(cage.cells)).join(''));
+    svg.appendChild(path);
+    container.appendChild(svg);
+    cages.forEach((cage, index) => {
+        const [row, col] = sumCell(cage);
+        const sum = sumElement(cage, index, row, col);
+        sum.classList.add('cage-sum');
+        sum.style.left = `${100 * col / size}%`;
+        sum.style.top = `${100 * row / size}%`;
+        container.appendChild(sum);
+    });
 }
 
 class SudokuSolver {
@@ -54,7 +107,8 @@ class SudokuSolver {
         this.selectedFile = null;
         this.token = null;           // authorizes feedback on the current reading
         this.recordPromise = null;   // in-flight /api/v1/readings upload
-        this.recognized = null;      // givens as recognized
+        this.rules = {};             // cages and regions of the puzzle shown; {} for a classic one
+        this.recognizedRules = {};   // as recognized; null: a variant whose rules could not be made out
         this.manual = false;         // the puzzle was typed in, not recognized
         this.solution = null;        // { givens, solved } of the last solution shown
         this.size = 9;               // cells per side of the puzzle shown
@@ -129,6 +183,7 @@ class SudokuSolver {
         this.clearMessages();
         this.previewSection.style.display = 'none';
         this.size = size;
+        this.rules = {};
         this.setPuzzleMode();
         this.displayEditableGrid(Array.from({ length: size }, () => Array(size).fill(0)));
         this.displayGrid(null, 'solvedGrid');
@@ -136,16 +191,17 @@ class SudokuSolver {
         this.resultsSection.style.display = 'block';
         if (!focusGrid) return;
         this.resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        document.querySelector('#originalGrid input').focus({ preventScroll: true });
+        this.focusCell(0);
     }
 
     setPuzzleMode() {
         this.puzzleTitle.textContent = t(this.manual ? 'manualTitle' : 'recognizedTitle');
         const manualHint = this.size === 16 ? 'manualHint16' : 'manualHint';
-        this.puzzleHint.textContent = t(this.manual ? manualHint : 'recognizedHint');
+        const recognizedHint = this.rules.cages ? 'recognizedHintCages' : 'recognizedHint';
+        this.puzzleHint.textContent = t(this.manual ? manualHint : recognizedHint);
         this.sizeChoice.hidden = !this.manual;
         this.sizeChoice.querySelector(`[value="${this.size}"]`).checked = true;
-        this.resolveButton.textContent = t(this.manual ? 'manualSolve' : 'resolve');
+        this.resolveButton.textContent = t(this.manual ? 'manualSolve' : this.recognizedRules ? 'resolve' : 'solveClassic');
         this.shareButton.hidden = true;
         this.solution = null;
     }
@@ -287,14 +343,7 @@ class SudokuSolver {
                         return;
                     }
 
-                    const grid = reply.reading.digits.grid;
-                    this.recognized = grid;
-                    this.setPuzzleMode();
-                    this.displayEditableGrid(grid);
-                    this.displayGrid(null, 'solvedGrid');
-                    this.resultsSection.style.display = 'block';
-
-                    await this.solve(grid, t('solved'));
+                    await this.showReading(reply.reading.digits.grid, reply.reading.rules);
                 } catch {
                     if (usedBrowser) throw new Error('Browser recognition failed');
                     // Worker assets unavailable (e.g., local FastAPI dev without recognizer/dist): fall back to server.
@@ -322,13 +371,7 @@ class SudokuSolver {
                     return;
                 }
 
-                this.recognized = recData.grid;
-                this.setPuzzleMode();
-                this.displayEditableGrid(recData.grid);
-                this.displayGrid(null, 'solvedGrid');
-                this.resultsSection.style.display = 'block';
-
-                await this.solve(recData.grid, t('solved'));
+                await this.showReading(recData.grid, recData.rules);
             }
         } catch (error) {
             this.showMessage(t('network', { error: error.message }), 'error');
@@ -338,8 +381,27 @@ class SudokuSolver {
         }
     }
 
+    // Shows a recognized puzzle and solves it. `rules` are null for a variant whose rules
+    // could not be made out: by a classic Sudoku's it would get a wrong solution.
+    async showReading(grid, rules = {}) {
+        this.recognizedRules = rules;
+        this.rules = rules || {};
+        this.size = grid.length;
+        this.setPuzzleMode();
+        this.displayEditableGrid(grid);
+        this.displayGrid(null, 'solvedGrid');
+        this.resultsSection.style.display = 'block';
+        if (rules) {
+            await this.solve(grid, t('solved'));
+        } else {
+            this.resolveButton.disabled = false;
+            this.showMessage(t('unsupported'), 'warning');
+        }
+    }
+
     async solveCorrected() {
         const grid = this.readEditableGrid();
+        this.rules = this.readRules();
         if (!grid) {
             this.showMessage(t(this.size === 16 ? 'symbolsOnly16' : 'digitsOnly', { max: this.size }), 'error');
             return;
@@ -348,6 +410,8 @@ class SudokuSolver {
             this.showMessage(t('tooFewGivens'), 'warning');
             return;
         }
+        // The rules go along only if they are not the recognized ones; {} says that it is a classic Sudoku.
+        const changedRules = JSON.stringify(this.rules) === JSON.stringify(this.recognizedRules) ? undefined : this.rules;
         const sendFeedback = async () => {
             if (!this.token && this.recordPromise) {
                 await this.recordPromise;
@@ -356,7 +420,7 @@ class SudokuSolver {
             await fetch(SITE.api + '/api/v1/sudoku:feedback', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ token: this.token, grid: { cells: grid } }),
+                body: JSON.stringify({ token: this.token, grid: { cells: grid }, rules: changedRules }),
             });
             this.loadStats();
         };
@@ -371,7 +435,7 @@ class SudokuSolver {
         let data = null;
         if (!this.workerFailed) {
             try {
-                const reply = await this.callWorker({ solve: grid });
+                const reply = await this.callWorker({ solve: grid, rules: this.rules });
                 data = reply.solved;
             } catch {
                 // Fall back to API solver when worker is unavailable.
@@ -381,7 +445,7 @@ class SudokuSolver {
             const resp = await fetch(SITE.api + '/api/v1/sudoku:solve', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ grid: { cells: grid } }),
+                body: JSON.stringify({ grid: { cells: grid }, rules: this.rules }),
             });
             data = await resp.json();
         }
@@ -399,12 +463,13 @@ class SudokuSolver {
                 this.showMessage(t('ambiguousUnknown'), 'warning');
             }
             this.displayGrid(data.solved, 'solvedGrid', grid, open);
-            this.solution = { givens: grid, solved: data.solved };
+            this.solution = { givens: grid, solved: data.solved, rules: this.rules };
             this.shareButton.hidden = false;
         } else {
-            const conflicts = data.conflicts || [];
-            this.showMessage(t(conflicts.length ? 'conflicts' : 'noSolution'), 'warning');
-            this.markConflicts(conflicts);
+            const conflicts = data.conflicts || [], doubtful = data.doubtful || [];
+            const reason = conflicts.length ? 'conflicts' : doubtful.length ? 'doubtful' : 'noSolution';
+            this.showMessage(t(this.rules.cages && !doubtful.length ? reason + 'Cages' : reason), 'warning');
+            this.markConflicts(conflicts, doubtful);
             this.displayGrid(null, 'solvedGrid');
             this.solution = null;
             this.shareButton.hidden = true;
@@ -420,12 +485,13 @@ class SudokuSolver {
         const size = grid.length;
         this.size = size;
         const container = document.getElementById('originalGrid');
+        const regions = regionsOf(this.rules, size);
         layoutGrid(container, size);
         for (let row = 0; row < size; row++) {
             for (let col = 0; col < size; col++) {
                 const input = document.createElement('input');
                 input.className = 'sudoku-cell given';
-                boxClasses(input, row, col, size);
+                boxClasses(input, row, col, regions);
                 input.inputMode = size === 16 ? 'text' : 'numeric';
                 input.autocapitalize = 'characters';
                 input.maxLength = 1;
@@ -453,26 +519,62 @@ class SudokuSolver {
                 container.appendChild(input);
             }
         }
+        drawCages(container, this.rules.cages, size, (cage, index, row, col) => {
+            const input = document.createElement('input');
+            input.inputMode = 'numeric';
+            input.maxLength = 2;
+            input.setAttribute('aria-label', t('cageSum', { row: row + 1, col: col + 1 }));
+            input.value = cage.sum;
+            input.addEventListener('focus', () => input.select());
+            input.addEventListener('input', () => {
+                input.value = input.value.replace(/\D/g, '');
+                input.classList.toggle('edited', Number(input.value) !== cage.sum);
+                this.resolveButton.disabled = false;
+            });
+            input.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter') return;
+                input.select();
+                this.solveCorrected();
+            });
+            return input;
+        });
         this.resolveButton.disabled = true;
     }
 
-    // Givens that repeat in a row, column or box. They stay as read: a misread
-    // or a player's mistake, only the uploader can tell.
-    markConflicts(cells) {
+    // The rules with the sums as they are now; a cage whose sum was cleared is none.
+    readRules() {
+        if (!this.rules.cages) return this.rules;
+        const sums = document.querySelectorAll('#originalGrid .cage-sum');
+        const cages = this.rules.cages
+            .map((cage, index) => ({ ...cage, sum: Number(sums[index].value) }))
+            .filter((cage) => cage.sum);
+        return { ...this.rules, cages };
+    }
+
+    // Givens that repeat in a row, column, region or cage, and sums that no digits
+    // reach. They stay as read: a misread or a player's mistake, only the uploader can tell.
+    markConflicts(cells, cages = []) {
         const conflicting = new Set(cells.map(([row, col]) => row * this.size + col));
-        document.querySelectorAll('#originalGrid input').forEach((input, index) => {
+        this.cellInputs().forEach((input, index) => {
             input.classList.toggle('conflict', conflicting.has(index));
+        });
+        document.querySelectorAll('#originalGrid .cage-sum').forEach((input, index) => {
+            input.classList.toggle('conflict', cages.includes(index));
         });
     }
 
+    cellInputs() {
+        return document.querySelectorAll('#originalGrid input.sudoku-cell');
+    }
+
     focusCell(index) {
-        const inputs = document.querySelectorAll('#originalGrid input');
+        const inputs = this.cellInputs();
         // preventScroll: focusing a cell would otherwise scroll the grid, which clips overflow
         if (index >= 0 && index < inputs.length) inputs[index].focus({ preventScroll: true });
     }
 
     readEditableGrid() {
-        const inputs = document.querySelectorAll('#originalGrid input');
+        const inputs = this.cellInputs();
         const size = this.size;
         const grid = [];
         for (let i = 0; i < size * size; i++) {
@@ -491,12 +593,13 @@ class SudokuSolver {
         const undetermined = new Set(open.map(([row, col]) => row * 100 + col));
         const size = gridData ? gridData.length : this.size;
         const container = document.getElementById(elementId);
+        const regions = regionsOf(this.rules, size);
         layoutGrid(container, size);
         for (let row = 0; row < size; row++) {
             for (let col = 0; col < size; col++) {
                 const cell = document.createElement('div');
                 cell.className = 'sudoku-cell';
-                boxClasses(cell, row, col, size);
+                boxClasses(cell, row, col, regions);
                 const value = gridData ? gridData[row][col] : 0;
                 if (value !== 0) {
                     cell.textContent = symbol(value);
@@ -509,6 +612,11 @@ class SudokuSolver {
                 container.appendChild(cell);
             }
         }
+        drawCages(container, this.rules.cages, size, (cage) => {
+            const sum = document.createElement('span');
+            sum.textContent = cage.sum;
+            return sum;
+        });
     }
 
     // The solution as an image, shared through the system share sheet where
@@ -534,8 +642,8 @@ class SudokuSolver {
     }
 
     drawSolution() {
-        const { givens, solved } = this.solution;
-        const size = solved.length, [boxRows, boxCols] = BOXES[size];
+        const { givens, solved, rules } = this.solution;
+        const size = solved.length, regions = regionsOf(rules, size);
         const pad = 60, top = 140, side = 900, cell = side / size;
         const canvas = document.createElement('canvas');
         canvas.width = side + pad * 2;
@@ -563,6 +671,7 @@ class SudokuSolver {
                 ctx.fillText(symbol(solved[row][col]), x + cell / 2, y + cell / 2 + 3);
             }
         }
+        ctx.lineCap = 'square';  // the pieces of a thick line meet at its corners
         const line = (x0, y0, x1, y1, thick) => {
             ctx.strokeStyle = thick ? '#334155' : '#94a3b8';
             ctx.lineWidth = thick ? 6 : 2;
@@ -573,10 +682,31 @@ class SudokuSolver {
         };
         for (const thick of [false, true]) {
             for (let i = 0; i <= size; i++) {
-                const at = i * cell;
-                if ((i % boxCols === 0) === thick) line(pad + at, top, pad + at, top + side, thick);
-                if ((i % boxRows === 0) === thick) line(pad, top + at, pad + side, top + at, thick);
+                for (let k = 0; k < size; k++) {
+                    const at = i * cell, from = k * cell, to = from + cell, edge = i === 0 || i === size;
+                    if ((edge || regions[k][i - 1] !== regions[k][i]) === thick) line(pad + at, top + from, pad + at, top + to, thick);
+                    if ((edge || regions[i - 1][k] !== regions[i][k]) === thick) line(pad + from, top + at, pad + to, top + at, thick);
+                }
             }
+        }
+        for (const cage of rules.cages || []) {
+            ctx.save();
+            ctx.translate(pad, top);
+            ctx.scale(cell, cell);
+            ctx.lineWidth = 2.5 / cell;
+            ctx.setLineDash([0.09, 0.06]);
+            ctx.strokeStyle = '#64748b';
+            ctx.stroke(new Path2D(cagePath(cage.cells)));
+            ctx.restore();
+            const [row, col] = sumCell(cage);
+            ctx.font = `600 ${Math.round(cell * 0.22)}px ${font}`;
+            ctx.textAlign = 'left';
+            const x = pad + (col + 0.05) * cell, y = top + (row + 0.17) * cell;
+            ctx.fillStyle = givens[row][col] ? '#f1f5f9' : '#ffffff';
+            ctx.fillRect(x - 1, y - cell * 0.13, ctx.measureText(cage.sum).width + 5, cell * 0.25);
+            ctx.fillStyle = '#334155';
+            ctx.fillText(cage.sum, x + 2, y);
+            ctx.textAlign = 'center';
         }
         ctx.fillStyle = '#64748b';
         ctx.font = `500 40px ${font}`;

@@ -20,6 +20,10 @@
     box-sizing: border-box;
 }
 
+[hidden] {
+    display: none !important;  /* over the display of .btn and others */
+}
+
 body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
     background-color: var(--bg-color);
@@ -217,6 +221,7 @@ header h1 {
 }
 
 .sudoku-grid {
+    position: relative;
     display: grid;
     grid-template-columns: repeat(9, minmax(0, 1fr));  /* inputs' default width would widen 1fr columns */
     gap: 1px;
@@ -332,6 +337,66 @@ input.sudoku-cell.conflict {
     font-size: 0.8rem;
 }
 
+/* Cages, drawn over the cells by app.js; the sums stay a little smaller than what fits a corner. */
+.cages {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.cages path {
+    fill: none;
+    stroke: var(--text-secondary);
+    stroke-width: 1.2px;
+    stroke-dasharray: 3 2;
+    vector-effect: non-scaling-stroke;
+}
+
+/* Digits make room for the sums. */
+.with-cages .sudoku-cell {
+    padding: 0.35rem 0 0 0.25rem;
+}
+
+.cage-sum {
+    position: absolute;
+    padding: 0.05rem 0.1rem;
+    font-family: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1;
+    color: var(--text-primary);
+    background-color: var(--card-bg);
+    border: none;
+    border-radius: 0.2rem;
+    transform: translate(1px, 1px) scale(0.6);  /* iOS zooms into inputs of less than 16px */
+    transform-origin: top left;
+}
+
+input.cage-sum {
+    width: 1.7rem;
+    cursor: pointer;
+}
+
+input.cage-sum:focus {
+    outline: 2px solid var(--primary-color);
+    z-index: 1;
+}
+
+input.cage-sum.edited {
+    color: var(--warning-color);
+}
+
+input.cage-sum.conflict {
+    background-color: color-mix(in srgb, var(--error-color) 25%, var(--card-bg));
+    color: color-mix(in srgb, var(--error-color) 75%, black);
+}
+
+.sudoku-grid[data-size="6"] .cage-sum {
+    transform: translate(1px, 1px) scale(0.8);
+}
+
 .size-choice {
     display: flex;
     justify-content: center;
@@ -339,10 +404,6 @@ input.sudoku-cell.conflict {
     margin-bottom: 0.75rem;
     border: none;
     accent-color: var(--primary-color);
-}
-
-.size-choice[hidden] {
-    display: none;
 }
 
 .size-choice legend {
@@ -392,6 +453,10 @@ footer {
 }
 
 @media (max-width: 640px) {
+    :root {
+        --panel-size: 400px;  /* one grid beside no other: as wide as the card */
+    }
+
     header h1 {
         font-size: 2rem;
     }

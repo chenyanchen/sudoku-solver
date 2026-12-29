@@ -25,6 +25,15 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._paths import GATE_LABELS, resolve_image_path
 
 from backend.api.routes import read_image
+from backend.solver.backtracking import Rules
+
+
+def comparable(rules: Rules | None) -> dict | None:
+    """Rules as the browser's recognizer writes them; None: lines and sums that do not fit together."""
+    if rules is None:
+        return None
+    cages = [{"cells": [list(cell) for cell in cage.cells], "sum": cage.sum} for cage in rules.cages]
+    return ({"cages": cages} if cages else {}) | ({"regions": [list(row) for row in rules.regions]} if rules.regions else {})
 
 
 class Recognizer:
@@ -33,7 +42,7 @@ class Recognizer:
     def __init__(self) -> None:
         # The same models as the Python side, which reads them from the environment.
         models = [f"--{flag}={Path(os.environ[env]).resolve()}" for flag, env in (
-            ("digit", "DIGIT_CNN_MODEL_PATH"), ("grid", "GRID_CNN_MODEL_PATH"),
+            ("digit", "DIGIT_CNN_MODEL_PATH"), ("grid", "GRID_CNN_MODEL_PATH"), ("cage", "CAGE_CNN_MODEL_PATH"),
         ) if os.getenv(env)]
         self._process = subprocess.Popen(
             ["node", str(REPO_ROOT / "recognizer" / "src" / "serve.ts"), *models],
@@ -91,12 +100,17 @@ def main() -> int:
         ours = python.digits.grid if python else None
         theirs = browser["digits"]["grid"] if browser else None
         results[str(path)] = {"python_ms": python_ms, "browser_ms": reply["ms"], "python": ours, "browser": theirs}
-        if ours == theirs:
+        our_rules = comparable(python.rules) if python else None
+        their_rules = browser["rules"] if browser else None
+        results[str(path)] |= {"python_rules": our_rules, "browser_rules": their_rules}
+        if ours == theirs and our_rules == their_rules:
             same += 1
             continue
         is_labeled = path.resolve() in labeled
         failed |= is_labeled
-        if ours and theirs and len(ours) == len(theirs):
+        if ours == theirs:
+            differs = f"rules {our_rules} -> {their_rules}"
+        elif ours and theirs and len(ours) == len(theirs):
             differs = [(r + 1, c + 1, a, b) for r, rows in enumerate(zip(ours, theirs))
                        for c, (a, b) in enumerate(zip(*rows)) if a != b]
         else:
