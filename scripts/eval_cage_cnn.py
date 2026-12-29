@@ -28,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from backend.cv.cage_cnn import CageCnn, rules_shown  # noqa: E402
+from backend.cv.cage_cnn import CageCnn, lines_around, rules_shown  # noqa: E402
 from backend.cv.cage_cnn_arch import BORDERS  # noqa: E402
 from backend.solver.backtracking import BOXES  # noqa: E402
 
@@ -49,11 +49,7 @@ def truth(label: dict | None, n: int) -> tuple[np.ndarray, np.ndarray]:
         sums[min(cage["cells"])] = cage["sum"]
     if label and "regions" in label:
         regions = np.array([[int(v) for v in row] for row in label["regions"]])
-    lines = np.ones((4, n, n), bool)
-    for i, ids in enumerate((cages.reshape(n, n), regions)):
-        lines[2 * i, :, :-1] = ids[:, :-1] != ids[:, 1:]
-        lines[2 * i + 1, :-1] = ids[:-1] != ids[1:]
-    return lines, sums.reshape(n, n)
+    return np.concatenate([lines_around(cages.reshape(n, n)), lines_around(regions)]), sums.reshape(n, n)
 
 
 def _load(model: str) -> None:

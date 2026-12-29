@@ -50,9 +50,18 @@ test('lines and sums that do not fit together make no rules', () => {
   const twice = seen(9, [{ sum: 10, cells: [0, 1, 9] }]);
   twice.sums[9] = 4;
   assert.equal(rulesShown(twice), null);
-  const uneven = seen(9);
-  uneven.regions.right[2] = false; // two boxes run together
+  const uneven = seen(9, [], labels['3e5d4bfc'].regions!.map((row) => [...row].map(Number)));
+  uneven.regions.right[uneven.regions.right.indexOf(true)] = false; // two regions run together
   assert.equal(rulesShown(uneven), null);
+});
+
+test('a few stray lines and sums are no variant', () => {
+  const noisy = seen(9);
+  noisy.regions.right[2] = false; // two boxes run together
+  for (const cell of [41, 42, 43]) noisy.regions.below[cell] = true;
+  noisy.cages.right[64] = true; // a line that encloses nothing
+  noisy.sums[30] = 14; // a pencil mark, say
+  assert.equal(rulesShown(noisy), CLASSIC);
 });
 
 test('a sum that no digits reach is pointed out; rules from outside are checked', () => {

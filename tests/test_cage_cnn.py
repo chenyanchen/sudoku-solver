@@ -118,6 +118,22 @@ def test_lines_and_sums_that_do_not_fit_together_are_no_rules():
     stray = lines.copy()
     stray[0, 7, 1] = True  # a line that ends inside a cage of four
     assert rules_shown(stray, sums) is None
-    open_region = lines.copy()
-    open_region[2, 0, 2] = False  # two boxes that run together
-    assert rules_shown(open_region, sums) is None
+    jigsaw, none = truth(LABELS["3e5d4bfc"], 9)
+    jigsaw[2][tuple(np.argwhere(jigsaw[2, :, :-1])[0])] = False  # two regions that run together
+    assert rules_shown(jigsaw, none) is None
+
+
+def test_a_few_stray_lines_and_sums_are_no_variant():
+    lines, sums = truth(None, 9)
+    lines[2, 0, 2] = False  # two boxes that run together
+    lines[3, 4, 5:8] = True
+    lines[0, 7, 1] = True  # a line that encloses nothing
+    sums[3, 3] = 14  # a pencil mark, say
+    assert rules_shown(lines, sums) == CLASSIC
+
+
+def test_one_cage_left_is_still_a_cage():
+    lines, sums = truth({"cages": [{"cells": [0, 1, 9, 10], "sum": 10}]}, 9)
+    assert [cage.sum for cage in rules_shown(lines, sums).cages] == [10]
+    lines[0, 0, 0] = True  # a line that ends inside it: unclear, but no classic grid
+    assert rules_shown(lines, sums) is None

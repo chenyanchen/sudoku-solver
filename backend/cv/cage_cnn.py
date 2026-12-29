@@ -11,6 +11,9 @@ from ..solver.backtracking import CLASSIC, Cage, Rules
 from .cage_cnn_arch import MARGIN, PX
 
 DEFAULT_CAGE_CNN_MODEL = Path(__file__).resolve().parents[2] / "models" / "releases" / "sudoku_cage_cnn.onnx"
+# The share of its lines by which a classic grid may differ from one without cages and with the usual boxes.
+# A jigsaw differs from the boxes in a fifth of them at the least, and in more than a third as a rule.
+NEARLY = 0.15
 
 
 def warp_with_margin(image: np.ndarray, corners: np.ndarray, size: int) -> np.ndarray:
@@ -37,8 +40,16 @@ class CageCnn:
         return lines, sums[0].argmax(0)
 
 
-def _areas(right: np.ndarray, below: np.ndarray) -> list[list[tuple[int, int]]] | None:
-    """The areas that lines enclose, by their first cells; None if a line ends inside one."""
+def lines_around(area_of: np.ndarray) -> np.ndarray:
+    """(2, size, size) bool lines to the right and below each cell, where another area begins or the grid ends."""
+    lines = np.ones((2, *area_of.shape), bool)
+    lines[0, :, :-1] = area_of[:, :-1] != area_of[:, 1:]
+    lines[1, :-1] = area_of[:-1] != area_of[1:]
+    return lines
+
+
+def _areas(right: np.ndarray, below: np.ndarray) -> tuple[list[list[tuple[int, int]]], bool]:
+    """The areas that lines enclose, by their first cells, and whether every line goes between two of them."""
     size = len(right)
     area = np.full((size, size), -1)
     areas: list[list[tuple[int, int]]] = []
@@ -54,21 +65,36 @@ def _areas(right: np.ndarray, below: np.ndarray) -> list[list[tuple[int, int]]] 
                     area[near] = len(areas)
                     cells.append(near)
         areas.append(sorted(cells))
-    inside = (right[:, :-1] & (area[:, :-1] == area[:, 1:])).any() or (below[:-1] & (area[:-1] == area[1:])).any()
-    return None if inside else areas
+    return areas, bool((lines_around(area) == [right, below]).all())
+
+
+def _nearly(lines: np.ndarray, area_of: np.ndarray) -> bool:
+    size = len(area_of)
+    return (lines != lines_around(area_of)).sum() <= NEARLY * 2 * size * (size - 1)
 
 
 def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
     """The rules that the lines and sums of CageCnn.read() show; None if they do not fit together.
 
-    An area without a sum is no cage: some apps stop drawing one that is filled
-    in. A grid without lines for regions has the usual boxes. Nothing is mended
-    here, and whether the sums add up is not asked.
+    Whether a grid has cages, and regions other than the boxes, is judged by all
+    its lines together: a few stray ones in a grid that otherwise has none are
+    noise. Where there are cages or regions, nothing is mended. An area without
+    a sum is no cage: some apps stop drawing one that is filled in. A grid
+    without lines for regions has the usual boxes. Whether the sums add up is
+    not asked.
     """
     size = len(sums)
-    cages, regions = _areas(*lines[:2]), _areas(*lines[2:])
-    if cages is None or regions is None or len(regions) > 1 and any(len(cells) != size for cells in regions):
+    boxes = np.array(CLASSIC.region_of(size))
+    cages, closed = _areas(*lines[:2])
+    if len(cages) == 1 and _nearly(lines[:2], np.zeros_like(boxes)):
+        cages = []
+    elif not closed:
         return None
+    regions, closed = _areas(*lines[2:])
+    if not closed or len(regions) > 1 and any(len(cells) != size for cells in regions):
+        if not _nearly(lines[2:], boxes):
+            return None
+        regions = []
     found = []
     for cells in cages:
         shown = [int(sums[cell]) for cell in cells if sums[cell]]
@@ -76,9 +102,8 @@ def rules_shown(lines: np.ndarray, sums: np.ndarray) -> Rules | None:
             return None
         if shown:
             found.append(Cage(tuple(cells), shown[0]))
-    region_of = [[0] * size for _ in range(size)]
+    region_of = np.zeros_like(boxes)
     for k, cells in enumerate(regions):
-        for r, c in cells:
-            region_of[r][c] = k
-    regions_shown = tuple(map(tuple, region_of))
-    return Rules(tuple(found), None if len(regions) == 1 or regions_shown == CLASSIC.region_of(size) else regions_shown)
+        region_of[tuple(zip(*cells))] = k
+    usual = len(regions) < 2 or np.array_equal(region_of, boxes)
+    return Rules(tuple(found), None if usual else tuple(map(tuple, region_of.tolist())))

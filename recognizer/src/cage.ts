@@ -6,13 +6,17 @@ import { boxesOf, CLASSIC, type Cage, type Rules } from './solver.ts';
 
 const PX = 64; // pixels per cell of the model's input (cage_cnn_arch.py)
 const MARGIN = 16; // and around the grid
+const NEARLY = 0.15; // the share of lines by which a classic grid may differ from one without cages and regions
+
+/** For each cell, row by row: a line to its right, and one below it. */
+interface Lines { right: boolean[]; below: boolean[] }
 
 /** For each cell of a size x size grid, row by row: whether lines separate it from
  * its neighbours, and the sum in its corner (0: none). */
 export interface CageReading {
   size: number;
-  cages: { right: boolean[]; below: boolean[] };
-  regions: { right: boolean[]; below: boolean[] };
+  cages: Lines;
+  regions: Lines;
   sums: number[];
 }
 
@@ -53,12 +57,26 @@ export async function readCages(model: Model, image: Mat, corners: Quad, size: n
   };
 }
 
-/** The areas that lines enclose, by their first cells; null if a line ends inside one. */
-function areas({ right, below }: { right: boolean[]; below: boolean[] }, size: number): number[][] | null {
-  const count = size * size;
-  const areaOf = new Array<number>(count).fill(-1);
+/** Lines to the right and below each cell, where another area begins or the grid ends. */
+function linesAround(areaOf: number[], size: number): Lines {
+  return {
+    right: areaOf.map((area, cell) => cell % size === size - 1 || area !== areaOf[cell + 1]),
+    below: areaOf.map((area, cell) => cell >= areaOf.length - size || area !== areaOf[cell + size]),
+  };
+}
+
+const unlike = (a: Lines, b: Lines) =>
+  a.right.filter((line, cell) => line !== b.right[cell]).length + a.below.filter((line, cell) => line !== b.below[cell]).length;
+
+const nearly = (lines: Lines, areaOf: number[], size: number) =>
+  unlike(lines, linesAround(areaOf, size)) <= NEARLY * 2 * size * (size - 1);
+
+/** The areas that lines enclose, by their first cells, and whether every line goes between two of them. */
+function areas(lines: Lines, size: number): { found: number[][]; closed: boolean } {
+  const { right, below } = lines;
+  const areaOf = new Array<number>(size * size).fill(-1);
   const found: number[][] = [];
-  for (let first = 0; first < count; first++) {
+  for (let first = 0; first < areaOf.length; first++) {
     if (areaOf[first] >= 0) continue;
     const cells = [first];
     areaOf[first] = found.length;
@@ -75,21 +93,26 @@ function areas({ right, below }: { right: boolean[]; below: boolean[] }, size: n
     }
     found.push(cells.sort((a, b) => a - b));
   }
-  for (let cell = 0; cell < count; cell++) {
-    if (right[cell] && cell % size < size - 1 && areaOf[cell] === areaOf[cell + 1]) return null;
-    if (below[cell] && cell < count - size && areaOf[cell] === areaOf[cell + size]) return null;
-  }
-  return found;
+  return { found, closed: unlike(lines, linesAround(areaOf, size)) === 0 };
 }
 
 /** The rules that the lines and sums show; null if they do not fit together.
  *
- * An area without a sum is no cage: some apps stop drawing one that is filled
- * in. A grid without lines for regions has the usual boxes. Nothing is mended
- * here, and whether the sums add up is not asked. */
+ * Whether a grid has cages, and regions other than the boxes, is judged by all
+ * its lines together: a few stray ones in a grid that otherwise has none are
+ * noise. Where there are cages or regions, nothing is mended. An area without a
+ * sum is no cage: some apps stop drawing one that is filled in. A grid without
+ * lines for regions has the usual boxes. Whether the sums add up is not asked. */
 export function rulesShown({ size, cages, regions, sums }: CageReading): Rules | null {
-  const [inCages, inRegions] = [areas(cages, size), areas(regions, size)];
-  if (!inCages || !inRegions || (inRegions.length > 1 && inRegions.some((cells) => cells.length !== size))) return null;
+  const boxes = boxesOf(size);
+  let { found: inCages, closed } = areas(cages, size);
+  if (inCages.length === 1 && nearly(cages, new Array<number>(size * size).fill(0), size)) inCages = [];
+  else if (!closed) return null;
+  let { found: inRegions, closed: whole } = areas(regions, size);
+  if (!whole || (inRegions.length > 1 && inRegions.some((cells) => cells.length !== size))) {
+    if (!nearly(regions, boxes.flat(), size)) return null;
+    inRegions = [];
+  }
   const found: Cage[] = [];
   for (const cells of inCages) {
     const inCage = cells.map((cell) => sums[cell]).filter(Boolean);
@@ -98,7 +121,7 @@ export function rulesShown({ size, cages, regions, sums }: CageReading): Rules |
   }
   const shown = Array.from({ length: size }, () => new Array<number>(size).fill(0));
   inRegions.forEach((cells, k) => cells.forEach((cell) => { shown[Math.floor(cell / size)][cell % size] = k; }));
-  const usual = inRegions.length === 1 || String(shown) === String(boxesOf(size));
+  const usual = inRegions.length < 2 || String(shown) === String(boxes);
   if (!found.length && usual) return CLASSIC;
   return { ...(found.length ? { cages: found } : {}), ...(usual ? {} : { regions: shown }) };
 }
