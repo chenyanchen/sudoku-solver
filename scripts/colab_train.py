@@ -186,6 +186,15 @@ class Runtime:
         except RuntimeError as e:
             log(f"stop failed: {e}; check `colab sessions` and stop it by hand")
 
+    def sh_again(self, script: str, *, tries: int = 3, **options) -> str:
+        """sh() for what may run twice: with Colab CLI 0.8.0 an exec can hang, or its reply get lost."""
+        for attempt in range(1, tries):
+            try:
+                return self.sh(script, **options)
+            except RuntimeError as e:
+                log(f"try {attempt}/{tries}: {str(e)[-200:].strip()}")
+        return self.sh(script, **options)
+
     def sh(self, script: str, *, quiet: bool = False, timeout: float = 1800) -> str:
         """Run a bash script in REMOTE_REPO (or /content before the clone).
 
@@ -283,7 +292,8 @@ def save_state(rt: Runtime, state: Path) -> None:
 def restore_state(rt: Runtime, state: Path) -> None:
     log(f"going on from the state of {datetime.fromtimestamp(state.stat().st_mtime):%H:%M}")
     rt.upload(state, f"/content/{STATE}")
-    rt.sh(f"set -e; tar -xzf /content/{STATE} -C /content state; tar -xzf /content/{STATE} mlruns; ls -l /content/state")
+    rt.sh_again(f"set -e; tar -xzf /content/{STATE} -C /content state; tar -xzf /content/{STATE} mlruns; ls -l /content/state",
+                timeout=90)
 
 
 def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind, state: Path) -> None:
@@ -321,14 +331,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind, s
         "chmod +x /content/logs/train.sh;"
         " setsid nohup /content/logs/train.sh > /content/logs/train.out 2>&1 < /dev/null & sleep 2"
     )
-    for attempt in range(1, 4):  # Colab CLI 0.8.0: an exec can hang without reaching the VM
-        try:
-            rt.sh(launch, quiet=True, timeout=90)
-            break
-        except RuntimeError as e:
-            log(f"launch {attempt}/3: {str(e)[:200]}")
-            if attempt == 3:
-                raise
+    rt.sh_again(launch, quiet=True, timeout=90)
     seen: set[str] = set()
     last_seen = last_saved = time.time()
     while True:
@@ -369,7 +372,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind, s
 
 def export(rt: Runtime, seeds: list[int], kind: Kind) -> None:
     log("exporting ONNX")
-    rt.sh(
+    rt.sh_again(
         f"mkdir -p {REMOTE_OUT}; for SEED in {' '.join(map(str, seeds))}; do"
         " RUN=$(grep -lx \"$SEED\" mlruns/*/*/params/seed | head -1 | cut -d/ -f1-3);"
         ' [ -z "$RUN" ] && { echo "seed $SEED: no run"; continue; };'
@@ -377,7 +380,8 @@ def export(rt: Runtime, seeds: list[int], kind: Kind) -> None:
         f' python {kind.export} --checkpoint "$CK" --output {REMOTE_OUT}/seed$SEED.onnx > /dev/null 2>&1'
         ' || echo "seed $SEED: export failed";'
         f" done; cp /content/logs/* {REMOTE_OUT}/;"
-        f" tar -czf /content/colab_out.tgz -C /content out -C {REMOTE_REPO} mlruns"
+        f" tar -czf /content/colab_out.tgz -C /content out -C {REMOTE_REPO} mlruns",
+        timeout=600,
     )
 
 

@@ -103,3 +103,23 @@ def test_asks_again_while_colab_refuses_a_runtime(monkeypatch):
     answers[:] = ["no such accelerator"]
     with pytest.raises(RuntimeError, match="accelerator"):
         colab_train.Runtime("t", "T4", True).create()
+
+
+def test_a_hanging_exec_is_tried_again(monkeypatch):
+    from scripts import colab_train
+
+    monkeypatch.setattr(colab_train, "colab_bin", lambda: "colab")
+    rt, answers = colab_train.Runtime("t", "T4", True), [RuntimeError("timed out"), "done"]
+
+    def sh(script, **_):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(rt, "sh", sh)
+    assert rt.sh_again("true", timeout=1) == "done"
+    answers[:] = [RuntimeError("timed out")] * 3
+    with pytest.raises(RuntimeError, match="timed out"):
+        rt.sh_again("true", timeout=1)
+    assert not answers
