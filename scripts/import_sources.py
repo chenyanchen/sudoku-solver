@@ -26,16 +26,30 @@ from scripts._paths import SOURCES, SOURCE_IMAGES  # noqa: E402
 
 SAME = 17, 0.9  # cells filled in alike in two grids, and their share of those filled in in both, that make them one puzzle
 
+# Of the 59 labels without a solution 51 are what the image shows: a player's mistakes. Checked 2026-12-30, blind, against
+# a second transcription.
+FIXED = {  # image: {(row, column): digit}
+    "govl8x6gjhec1.webp": {(6, 3): 0},  # scribbled out among small notes
+    "hwyfvelratpc1.webp": {(0, 4): 8},
+    "sc8axhwz77oc1.webp": {(2, 4): 0},  # an arrow over a blank
+}
+UNCLEAR = {"10d54isq5tic1.webp", "lg83k7anamlc1.webp", "oja03pc2ayoc1.webp", "pjaci3sogipc1.webp"}  # erased digits, or others laid over them
+
 
 def lexski(root: Path, split: str) -> dict[Path, tuple[np.ndarray, np.ndarray]]:
     """image -> (givens, corners in pixels). Their corners: top left, bottom left, bottom right, top right."""
     labels = {}
     for line in (root / "data" / split / "metadata.jsonl").read_text().splitlines():
         entry = json.loads(line)
+        path = root / "data" / split / entry["file_name"].replace("\\", "/")
+        if path.name in UNCLEAR:
+            continue
         cells = np.array(entry["cells"])  # whether the cell is filled in, then a flag per digit
         givens = np.where(cells[:, :, 0] == 1, cells[:, :, 1:].argmax(2) + 1, 0)
+        for cell, digit in FIXED.get(path.name, {}).items():
+            givens[cell] = digit
         corners = np.float64(entry["keypoints"]).reshape(4, 2)[[0, 3, 2, 1]]
-        labels[root / "data" / split / entry["file_name"].replace("\\", "/")] = givens, corners
+        labels[path] = givens, corners
     return labels
 
 

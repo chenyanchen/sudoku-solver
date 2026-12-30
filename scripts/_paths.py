@@ -14,6 +14,7 @@ DEFAULT_CORNERS = REPO_ROOT / "data" / "labels" / "sudoku_corners.csv"
 GATE_LABELS = [REPO_ROOT / "data" / "labels" / name for name in ("sudoku_labels.json", "sudoku16_labels.json")]
 SOURCES = REPO_ROOT / "data" / "sources"  # labels of images from public datasets; see its README.md
 SOURCE_IMAGES = REPO_ROOT / "data" / "assets" / "sources_v1"
+TRAIN_SOURCES = ("lexski-train",)  # the others measure (data/sources/README.md)
 _MAX_CORNER_REACH = 0.7  # from the image centre: corners up to 0.2 past an edge
 
 

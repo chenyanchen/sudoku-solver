@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-from scripts._paths import REPO_ROOT, SOURCES
+from scripts._paths import REPO_ROOT, SOURCES, TRAIN_SOURCES
 from scripts.eval_sources import chance, changed, interval
 from scripts.import_sources import our_grids, same_puzzle
 
@@ -25,7 +25,8 @@ def test_labels_are_grids_with_corners_near_the_image():
 
 @pytest.mark.parametrize("measure", ["wicht", "lexski-val", "lexski-test"])
 def test_no_puzzle_is_both_trained_on_and_measured(measure):
-    trained = np.concatenate([GRIDS["lexski-train"], our_grids(REPO_ROOT / "data/labels/sudoku_labels.json")])
+    assert measure not in TRAIN_SOURCES
+    trained = np.concatenate([*(GRIDS[source] for source in TRAIN_SOURCES), our_grids(REPO_ROOT / "data/labels/sudoku_labels.json")])
     assert not [i for i, grid in enumerate(GRIDS[measure]) if same_puzzle(grid, trained)]
 
 

@@ -64,6 +64,7 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 LOST_MIN = 45
 SYNTH_16 = "assets/synth_16x16"
 SYNTH_CAGE = "assets/synth_cage_v2"  # scripts/synth_cage_cnn_data.py output
+SOURCES = "assets/sources_v1"  # images from public datasets (data/sources/README.md)
 SYNTH_GRID = "assets/synth_grid_v6"  # scripts/synth_grid_cnn_data.py output, under data/ and in the data lake
 
 
@@ -85,9 +86,10 @@ KINDS = {
     # At a val ratio of 0.2 nearly every gate failure was a held-out puzzle: the gate reads them too.
     # It learns from real 9x9 grids, and the letters from synthetic 16x16 ones (scripts/synth_16x16_grids.py).
     "digit-cnn": Kind("sudoku-digit-cnn",
-                      f"scripts/train_digit_cnn.py --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv",
+                      f"scripts/train_digit_cnn.py --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv"
+                      " --source lexski-train --repeats 2",
                       "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05,
-                      ("train", SYNTH_16)),
+                      ("train", SYNTH_16, SOURCES)),
     "grid-cnn": Kind("sudoku-grid-cnn",
                        f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
                        "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,

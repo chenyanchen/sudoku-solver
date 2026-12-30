@@ -7,9 +7,9 @@ Images from sources our models were not made on. The uploads look alike: 85 % of
 | `wicht.json` | 200 | [wichtounet/sudoku_dataset](https://github.com/wichtounet/sudoku_dataset) v2, B. Wicht and J. Hennebert: newspapers, photographed with phones around 2012 | CC BY 4.0 | **never train**: a whole source kept out |
 | `lexski-val.json` | 199 | [Lexski/sudoku-image-recognition](https://huggingface.co/datasets/Lexski/sudoku-image-recognition): screenshots of many apps, photos of paper | CC0 1.0 | choose between models |
 | `lexski-test.json` | 194 | the same | CC0 1.0 | **report only**: do not look at its misreads, do not choose by it |
-| `lexski-train.json` | 950 | the same | CC0 1.0 | training |
+| `lexski-train.json` | 946 | the same | CC0 1.0 | training |
 
-The uses were settled before any model read the images. `scripts/import_sources.py` made the files; a puzzle stays on one side, so 57 images of the 1,600 were left out. The images are in the private data lake (`assets/sources_v1`, to `data/assets/sources_v1/<source>/`).
+The uses were settled before any model read the images. `scripts/import_sources.py` made the files; a puzzle stays on one side, so 57 images of the 1,600 were left out, and 4 more whose digits a person cannot make out. The images are in the private data lake (`assets/sources_v1`, to `data/assets/sources_v1/<source>/`).
 
 A label: `givens`, one string per row, 0 for a blank, what a player filled in included (GLOSSARY.md), and `corners` in reading order, relative to the image. On curved paper Lexski's corners lie a little outside the grid on purpose, so that nothing of it is cut off.
 

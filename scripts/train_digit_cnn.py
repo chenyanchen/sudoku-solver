@@ -22,7 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts._paths import DEFAULT_CORNERS, load_corner_labels, repo_relative, resolve_image_path
+from scripts._paths import (
+    DEFAULT_CORNERS, SOURCES, SOURCE_IMAGES, TRAIN_SOURCES, load_corner_labels, repo_relative, resolve_image_path,
+)
 from scripts._provenance import file_sha256, git_state
 from scripts._tracking import use_repo_mlruns
 
@@ -122,6 +124,19 @@ def build_samples(labels_path: Path, corners_path: Path = DEFAULT_CORNERS) -> li
             raise ValueError(f"Missing ground-truth corners for {image_name}")
         warp = padded_warp(image, corners * [image.shape[1], image.shape[0]], len(grid))
         samples.append(GridSample(warp, np.array(grid), json.dumps(grid)))
+    return samples
+
+
+def source_samples(source: str) -> dict[str, GridSample]:
+    """image -> grid of data/sources/<source>.json, warped from its labeled corners."""
+    samples = {}
+    for name, label in json.loads((SOURCES / f"{source}.json").read_text()).items():
+        image = cv2.imread(str(SOURCE_IMAGES / source / name))
+        if image is None:
+            raise FileNotFoundError(f"{source}/{name}: pull assets/{SOURCE_IMAGES.name} with scripts/sync_data.py")
+        grid = [[int(v) for v in row] for row in label["givens"]]
+        warp = padded_warp(image, np.float32(label["corners"]) * image.shape[1::-1], len(grid))
+        samples[f"{source}/{name}"] = GridSample(warp, np.array(grid), json.dumps(grid))
     return samples
 
 
@@ -244,6 +259,7 @@ def parse_args() -> argparse.Namespace:
         "--extra", nargs=2, action="append", default=[], metavar=("LABELS", "CORNERS"),
         help="Another labeled dataset with its corner CSV, e.g. synthetic 16x16 grids",
     )
+    parser.add_argument("--source", nargs="*", default=[], choices=TRAIN_SOURCES, help="Files of data/sources/ to train on too")
     parser.add_argument(
         "--num-classes", type=int, default=17,
         help="17: blank, 1-9, and A-G as 10-16. 10 for a model of 9x9 grids only",
@@ -271,6 +287,8 @@ def main() -> int:
     samples = [
         sample for labels_path, corners_path in datasets for sample in build_samples(labels_path, corners_path)
     ]
+    from_sources = {name: sample for source in args.source for name, sample in source_samples(source).items()}
+    samples += from_sources.values()
     if max(sample.labels.max() for sample in samples) >= args.num_classes:
         raise ValueError(f"Labels exceed --num-classes {args.num_classes}")
     train_samples, val_samples = grouped_split(samples, args.val_ratio, args.seed)
@@ -319,18 +337,20 @@ def main() -> int:
             "corners": repo_relative(args.corners),
             "num_classes": args.num_classes,
             "extra": json.dumps([[repo_relative(Path(l)), repo_relative(Path(c))] for l, c in args.extra]),
+            "sources": " ".join(args.source),
         })
         mlflow.set_tags({
             **git_tags,
             "labels_sha256": file_sha256(args.labels),
             "corners_sha256": file_sha256(args.corners),
             **{f"extra{i}_labels_sha256": file_sha256(Path(l)) for i, (l, _) in enumerate(args.extra)},
+            **{f"{source}_sha256": file_sha256(SOURCES / f"{source}.json") for source in args.source},
         })
         if git_diff:
             mlflow.log_text(git_diff, "git_diff.patch")
         labels_by_image = {
             name: grid for labels_path, _ in datasets for name, grid in json.loads(labels_path.read_text()).items()
-        }
+        } | {name: sample.labels.tolist() for name, sample in from_sources.items()}
         val_sources = {sample.source for sample in val_samples}
         mlflow.log_dict({
             "train": [name for name, grid in labels_by_image.items() if json.dumps(grid) not in val_sources],
