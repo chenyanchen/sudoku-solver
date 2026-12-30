@@ -69,6 +69,8 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 LOST_MIN = 45
 SAVE_MIN = 10  # between copies of the training's state to this machine
 RUNTIMES = 8  # at most, one after the other: some never start, some are taken back
+REFUSED = ("Allocation refused", "Service Unavailable")  # no runtime to be had now: ask again, for hours if need be
+REFUSED_MAX_H = 12
 STATE = "state.tgz"
 SYNTH_16 = "assets/synth_16x16"
 SYNTH_CAGE = "assets/synth_cage_v2"  # scripts/synth_cage_cnn_data.py output
@@ -155,7 +157,17 @@ class Runtime:
     def create(self) -> None:
         log(f"creating runtime {self.name} ({self.gpu})")
         accel = [] if self.gpu.upper() == "CPU" else ["--gpu", self.gpu]
-        self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []), timeout=300)
+        since = time.time()
+        while True:
+            try:
+                self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []), timeout=300)
+                break
+            except RuntimeError as e:
+                if not any(reason in str(e) for reason in REFUSED) or time.time() - since > REFUSED_MAX_H * 3600:
+                    raise
+                log(f"{datetime.now():%H:%M} no runtime to be had, asking again in 3 min")
+                time.sleep(180)
+                wait_online()
         # Colab CLI 0.8.0: the first exec on a fresh runtime can hang forever when
         # its kernel start times out and retries (the retry's websocket is never
         # read). Warm the kernel with short, watched execs until one returns.

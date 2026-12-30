@@ -80,3 +80,26 @@ def test_state_of_a_runtime_replaces_the_last_only_when_it_arrived_whole(tmp_pat
     with pytest.raises(RuntimeError, match="whole"):
         colab_train.save_state(rt, state)
     assert state.read_bytes() == kept
+
+
+def test_asks_again_while_colab_refuses_a_runtime(monkeypatch):
+    from scripts import colab_train
+
+    answers = ["Allocation refused (precondition failed)", "503 Service Unavailable", None]
+    asked = []
+
+    def cli(self, *args, **_):
+        asked.append(args[0])
+        if args[0] == "new" and (answer := answers.pop(0)):
+            raise RuntimeError(answer)
+
+    monkeypatch.setattr(colab_train.Runtime, "cli", cli)
+    monkeypatch.setattr(colab_train, "colab_bin", lambda: "colab")
+    monkeypatch.setattr(colab_train, "wait_online", lambda: None)
+    monkeypatch.setattr(colab_train.time, "sleep", lambda s: None)
+    colab_train.Runtime("t", "T4", True).create()
+    assert asked == ["new", "new", "new", "exec"]
+
+    answers[:] = ["no such accelerator"]
+    with pytest.raises(RuntimeError, match="accelerator"):
+        colab_train.Runtime("t", "T4", True).create()
