@@ -78,6 +78,7 @@ class GridCnn:
     def __init__(
         self,
         model_path: Optional[str] = None,
+        threads: int = 0,
     ) -> None:
         self._session = None
         self._input_name = ""
@@ -86,7 +87,7 @@ class GridCnn:
         self.last_confidence: float = 0.0
 
         path = Path(model_path) if model_path else DEFAULT_GRID_CNN_MODEL
-        self._load_model(path)
+        self._load_model(path, threads)
 
     @property
     def is_ready(self) -> bool:
@@ -96,12 +97,13 @@ class GridCnn:
     def load_error(self) -> Optional[str]:
         return self._load_error
 
-    def _load_model(self, path: Path) -> None:
+    def _load_model(self, path: Path, threads: int) -> None:
         if not path.exists():
             self._load_error = f"Grid CNN model not found: {path}"
             return
         options = ort.SessionOptions()
         options.enable_cpu_mem_arena = False  # as the digit CNN's: it keeps its peak
+        options.intra_op_num_threads = threads  # 0: one per core
         self._session = ort.InferenceSession(
             str(path), sess_options=options, providers=["CPUExecutionProvider"]
         )

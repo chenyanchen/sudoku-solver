@@ -12,6 +12,8 @@ DATA_IMAGE_DIR = REPO_ROOT / "data" / "raw" / "images"
 DEFAULT_CORNERS = REPO_ROOT / "data" / "labels" / "sudoku_corners.csv"
 # Every labeled image, 9x9 and 16x16: a release must read each one exactly.
 GATE_LABELS = [REPO_ROOT / "data" / "labels" / name for name in ("sudoku_labels.json", "sudoku16_labels.json")]
+SOURCES = REPO_ROOT / "data" / "sources"  # labels of images from public datasets; see its README.md
+SOURCE_IMAGES = REPO_ROOT / "data" / "assets" / "sources_v1"
 _MAX_CORNER_REACH = 0.7  # from the image centre: corners up to 0.2 past an edge
 
 

@@ -22,7 +22,7 @@ DEFAULT_DIGIT_CNN_MODEL = (
 class DigitCnn:
     """Reads the cells of a grid with a self-trained CNN exported to ONNX."""
 
-    def __init__(self, model_path: str | os.PathLike[str]):
+    def __init__(self, model_path: str | os.PathLike[str], threads: int = 0):
         self.model_path = Path(model_path)
         if not self.model_path.exists():
             raise FileNotFoundError(f"CNN model not found: {self.model_path}")
@@ -31,6 +31,7 @@ class DigitCnn:
         # The arena keeps its peak (batches of 81 cells, 256 of them for
         # 16x16) for good; without it the web app idles ~150 MB smaller.
         sess_options.enable_cpu_mem_arena = False
+        sess_options.intra_op_num_threads = threads  # 0: one per core
         self._session = ort.InferenceSession(
             str(self.model_path), sess_options=sess_options, providers=["CPUExecutionProvider"],
         )
