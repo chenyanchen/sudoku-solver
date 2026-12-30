@@ -29,13 +29,13 @@ if str(REPO_ROOT) not in sys.path:
 from backend.cv.cage_cnn import warp_with_margin  # noqa: E402
 from backend.cv.cage_cnn_arch import MAX_SUM, create_cage_model  # noqa: E402
 from backend.solver.backtracking import BOXES  # noqa: E402
-from scripts._paths import DEFAULT_CORNERS  # noqa: E402
+from scripts._paths import DEFAULT_CORNERS, SOURCES, TRAIN_SOURCES  # noqa: E402
 from scripts._provenance import file_sha256, file_sha256_many, git_state  # noqa: E402
 from scripts._tracking import use_repo_mlruns  # noqa: E402
-from scripts.train_grid_cnn import DEFAULT_LABELS, load_dataset, split_dataset  # noqa: E402
+from scripts.train_grid_cnn import DEFAULT_LABELS, load_dataset, load_sources, split_dataset  # noqa: E402
 
 SYNTH_VAL_EVERY = 20
-REAL_DRAWS = 4  # copies of each real grid per epoch, each with its own corners
+REAL_DRAWS, SOURCE_DRAWS = 4, 2  # copies of each real grid per epoch, each with its own corners
 CORNER_ERROR = 0.03  # of those, in cells
 JITTER = 0.004  # of every grid, anew in each epoch; in halves of the image: 1.2 pixels
 
@@ -156,6 +156,8 @@ def main() -> int:
     parser.add_argument("--arch", default="cage_16-32-64-96-96", help="See cage_cnn_arch.py")
     parser.add_argument("--corners", type=Path, default=DEFAULT_CORNERS)
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS, help="Groups the val split by puzzle")
+    parser.add_argument("--source", nargs="*", default=[], choices=TRAIN_SOURCES,
+                        help="Files of data/sources/ to train on too: classic grids, whatever is written in them")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--patience", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -179,10 +181,12 @@ def main() -> int:
 
     samples = [s for s in load_dataset(args.corners) if s.size == 9]
     real_train, real_val = split_dataset(samples, args.labels, args.val_ratio, args.seed)
+    source_train, source_val = split_dataset(load_sources(args.source), args.labels, args.val_ratio, args.seed)
     synth = load_synthetic(args.synth)
     train_items = [s for i, s in enumerate(synth) if i % SYNTH_VAL_EVERY] + load_real(real_train, REAL_DRAWS, rng)
+    train_items += load_real(source_train, SOURCE_DRAWS, rng)
     train_loader = loader(train_items, args.batch_size, True, args.workers)
-    val_loaders = {"synth": loader(synth[::SYNTH_VAL_EVERY], 64, False, 0), "real": loader(load_real(real_val, 0, rng), 64, False, 0)}
+    val_loaders = {"synth": loader(synth[::SYNTH_VAL_EVERY], 64, False, 0), "real": loader(load_real(real_val + source_val, 0, rng), 64, False, 0)}
 
     torch.backends.cudnn.benchmark = True
     model = create_cage_model(args.arch).to(device)
@@ -197,11 +201,13 @@ def main() -> int:
         mlflow.log_params({
             **{k: v for k, v in vars(args).items() if k not in ("synth", "corners", "labels", "allow_dirty")},
             "num_synth": len(synth), "num_real_train": len(real_train), "num_real_val": len(real_val),
+            "num_source_train": len(source_train), "num_source_val": len(source_val),
             "num_params": sum(p.numel() for p in model.parameters()), "device": device.type, "amp": amp,
         })
         mlflow.set_tags({**git_tags, "corners_sha256": file_sha256(args.corners),
                          "images_sha256": file_sha256_many(s.path for s in samples),
-                         "synth_labels_sha256": file_sha256(args.synth / "labels.json")})
+                         "synth_labels_sha256": file_sha256(args.synth / "labels.json"),
+                         **{f"{source}_sha256": file_sha256(SOURCES / f"{source}.json") for source in args.source}})
         if git_diff:
             mlflow.log_text(git_diff, "git_diff.patch")
 

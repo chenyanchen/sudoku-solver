@@ -91,12 +91,12 @@ KINDS = {
                       "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05,
                       ("train", SYNTH_16, SOURCES)),
     "grid-cnn": Kind("sudoku-grid-cnn",
-                       f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID}",
+                       f"scripts/train_grid_cnn.py --arch tiny_32-64-128-256_ctx --input-size 384 --synth data/{SYNTH_GRID} --source lexski-train",
                        "scripts/export_grid_cnn_onnx.py", "GRID_CNN_MODEL_PATH", "grid-cnn", 80, 80, 0.1,
-                       ("train", SYNTH_GRID)),
-    "cage-cnn": Kind("sudoku-cage-cnn", f"scripts/train_cage_cnn.py --synth data/{SYNTH_CAGE} --workers 3",
+                       ("train", SYNTH_GRID, SOURCES)),
+    "cage-cnn": Kind("sudoku-cage-cnn", f"scripts/train_cage_cnn.py --synth data/{SYNTH_CAGE} --source lexski-train --workers 3",
                      "scripts/export_cage_cnn_onnx.py", "CAGE_CNN_MODEL_PATH", "cage-cnn", 40, 40, 0.1,
-                     ("train", SYNTH_CAGE), "scripts/eval_cage_cnn.py"),
+                     ("train", SYNTH_CAGE, SOURCES), "scripts/eval_cage_cnn.py"),
 }
 
 
