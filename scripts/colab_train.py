@@ -8,9 +8,11 @@ Ctrl-C, unless --keep). Then, on this machine, run the strict release gate on
 each seed and import the runs into the local mlruns/. The gate stays off the
 VM: a gate that hung there once took three trained models down with it.
 
-The runtime is the CLI's own (`colab new`), never a browser notebook's. Keep this
-machine awake and online until the download: Colab takes back a VM nobody polls,
-and the models with it.
+The runtime is the CLI's own (`colab new`), never a browser notebook's. Colab takes
+one back when nobody polls it (this machine asleep or offline), and sometimes
+without a reason. So every ten minutes the state of the training is copied to
+data/assets/runs/<tag>/state.tgz, and a lost runtime is replaced by a new one that
+goes on from there; --resume <tag> does the same after this script has ended.
 
 Needs:
     - Colab CLI (`uv tool install google-colab-cli`), authenticated.
@@ -23,6 +25,7 @@ Usage:
     uv run python scripts/colab_train.py --version 5.6.2
     uv run python scripts/colab_train.py --version 5.6.2 --gpu L4 --seeds 3 --epochs 60
     uv run python scripts/colab_train.py --model grid-cnn --version 4.3.0
+    uv run python scripts/colab_train.py --resume colab-20261230-081713-T4-digit-cnn-v7.2.0
 
 Then release one run that passed the gate:
     uv run --extra ml python scripts/release_model.py {digit-cnn,grid-cnn} --version <YYYYMMDD.N> --run-id <id>
@@ -37,11 +40,13 @@ import random
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -62,6 +67,9 @@ RC_SENTINEL = "__COLAB_TRAIN_RC__="
 # Polling is what keeps the VM: with the Mac asleep, Colab took one back within
 # 38 minutes. Until then a lost connection may return, so the VM is not stopped.
 LOST_MIN = 45
+SAVE_MIN = 10  # between copies of the training's state to this machine
+RUNTIMES = 8  # at most, one after the other: some never start, some are taken back
+STATE = "state.tgz"
 SYNTH_16 = "assets/synth_16x16"
 SYNTH_CAGE = "assets/synth_cage_v2"  # scripts/synth_cage_cnn_data.py output
 SOURCES = "assets/sources_v1"  # images from public datasets (data/sources/README.md)
@@ -115,6 +123,15 @@ def colab_bin() -> str:
     return found
 
 
+def wait_online() -> None:
+    while True:
+        try:
+            socket.create_connection(("colab.research.google.com", 443), timeout=10).close()
+            return
+        except OSError:
+            time.sleep(30)
+
+
 class Runtime:
     """A Colab CLI session; `sh` runs bash on the VM and fails on a nonzero exit."""
 
@@ -138,7 +155,7 @@ class Runtime:
     def create(self) -> None:
         log(f"creating runtime {self.name} ({self.gpu})")
         accel = [] if self.gpu.upper() == "CPU" else ["--gpu", self.gpu]
-        self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []))
+        self.cli("new", "-s", self.name, *accel, *(["--high-mem"] if self.high_mem else []), timeout=300)
         # Colab CLI 0.8.0: the first exec on a fresh runtime can hang forever when
         # its kernel start times out and retries (the retry's websocket is never
         # read). Warm the kernel with short, watched execs until one returns.
@@ -210,7 +227,8 @@ def setup(rt: Runtime, sha: str, token: str, kind: Kind) -> None:
     rt.sh(
         "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true; nproc;"
         f" git clone -q {REPO_URL} {REMOTE_REPO}; cd {REMOTE_REPO};{fetch} git checkout -q {sha};"
-        f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1"
+        f" pip -q install uv && uv pip install --system -q {REMOTE_DEPS}; git log --oneline -1",
+        timeout=600,
     )
     with tempfile.NamedTemporaryFile("w", delete=False, prefix="hfenv-") as f:
         os.chmod(f.name, 0o600)
@@ -223,11 +241,40 @@ def setup(rt: Runtime, sha: str, token: str, kind: Kind) -> None:
     rt.sh(
         "set -eo pipefail; chmod 600 /root/.hfenv; . /root/.hfenv;"
         + "".join(f" python scripts/sync_data.py pull --workers 16 --split {split} | tail -3;" for split in kind.splits)
-        + " rm -f /root/.hfenv"
+        + " rm -f /root/.hfenv",
+        timeout=900,
     )
 
 
-def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -> None:
+def download_archive(rt: Runtime, remote: str, local: Path) -> None:
+    """Replace `local` only by an archive that arrived whole."""
+    part = local.with_suffix(".part")
+    rt.download(remote, part)
+    try:
+        with tarfile.open(part) as tar:
+            tar.getnames()
+    except (OSError, EOFError, zlib.error, tarfile.TarError) as e:
+        raise RuntimeError(f"{remote} did not arrive whole: {e}") from None
+    part.replace(local)
+
+
+def save_state(rt: Runtime, state: Path) -> None:
+    """Copy to this machine what the seeds need to go on: their state files and MLflow runs."""
+    rt.sh(
+        f"tar -czf /content/{STATE} --exclude='*.new' -C /content state -C {REMOTE_REPO} mlruns"
+        " || [ $? -eq 1 ]",  # 1: a file grew meanwhile
+        quiet=True, timeout=180,
+    )
+    download_archive(rt, f"/content/{STATE}", state)
+
+
+def restore_state(rt: Runtime, state: Path) -> None:
+    log(f"going on from the state of {datetime.fromtimestamp(state.stat().st_mtime):%H:%M}")
+    rt.upload(state, f"/content/{STATE}")
+    rt.sh(f"set -e; tar -xzf /content/{STATE} -C /content state; tar -xzf /content/{STATE} mlruns; ls -l /content/state")
+
+
+def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind, state: Path) -> None:
     runner = "\n".join([
         "#!/bin/bash",
         f"cd {REMOTE_REPO}",
@@ -242,7 +289,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
         '  echo "START seed=$SEED $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
         f"  PYTHONUNBUFFERED=1 python {kind.train}"
         f" --version {shlex.quote(args.version)} --epochs {args.epochs} --patience {args.patience}"
-        f" --val-ratio {args.val_ratio} --seed $SEED{f' --arch {shlex.quote(args.arch)}' if args.arch else ''}"
+        f" --val-ratio {args.val_ratio} --seed $SEED --state /content/state/$SEED.pt{f' --arch {shlex.quote(args.arch)}' if args.arch else ''}"
         " > /content/logs/train_$SEED.log 2>&1",
         "  local RC=$?",
         '  echo "END seed=$SEED rc=$RC wall_s=$(( $(date +%s) - T0 )) $(date -u +%FT%TZ)" >> /content/logs/progress.txt',
@@ -271,7 +318,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             if attempt == 3:
                 raise
     seen: set[str] = set()
-    last_seen = time.time()
+    last_seen = last_saved = time.time()
     while True:
         time.sleep(args.poll)
         try:
@@ -288,6 +335,7 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             log(f"no answer for {lost:.0f} min: {str(e)[-200:].strip()}")
             if lost > LOST_MIN or "not found" in str(e):
                 raise
+            wait_online()
             continue
         for line in status.splitlines():
             line = line.strip()
@@ -299,6 +347,12 @@ def train(rt: Runtime, seeds: list[int], args: argparse.Namespace, kind: Kind) -
             print(f"    {line}", flush=True)
         if "ALLDONE" in status:
             break
+        if time.time() - last_saved > SAVE_MIN * 60:
+            try:
+                save_state(rt, state)
+                last_saved = time.time()
+            except RuntimeError as e:
+                log(f"state not copied: {str(e)[-200:].strip()}")
 
 
 def export(rt: Runtime, seeds: list[int], kind: Kind) -> None:
@@ -400,7 +454,8 @@ def report(out_dir: Path, runs: dict[str, Path], seeds: list[int], kind: Kind) -
 def main() -> int:
     parser = argparse.ArgumentParser(description="Train a model on a Colab runtime created by the Colab CLI.")
     parser.add_argument("--model", choices=KINDS, default="digit-cnn")
-    parser.add_argument("--version", required=True, help="Training version MAJOR.MINOR.PATCH")
+    parser.add_argument("--version", help="Training version MAJOR.MINOR.PATCH")
+    parser.add_argument("--resume", metavar="TAG", help="Go on with this unfinished run of data/assets/runs/, as it was started")
     parser.add_argument("--gpu", default="T4", help="T4, L4, G4, H100, A100, or CPU (default T4)")
     parser.add_argument("--seeds", type=int, default=3, help="Number of random seeds (default 3)")
     parser.add_argument("--high-mem", action=argparse.BooleanOptionalAction, default=True,
@@ -416,6 +471,11 @@ def main() -> int:
     parser.add_argument("--poll", type=int, default=120, help="Seconds between progress polls")
     parser.add_argument("--keep", action="store_true", help="Leave the runtime running (it keeps billing)")
     args = parser.parse_args()
+    runs_dir = REPO_ROOT / "data" / "assets" / "runs"
+    if args.resume:
+        vars(args).update(json.loads((runs_dir / args.resume / "run.json").read_text()))
+    elif not args.version:
+        parser.error("--version is required")
     kind = KINDS[args.model]
     for name in ("epochs", "patience", "val_ratio"):
         if getattr(args, name) is None:
@@ -425,36 +485,54 @@ def main() -> int:
         raise SystemExit(f"Run from the repo root ({REPO_ROOT}).")
     if git("status", "--porcelain", "--untracked-files=no"):
         raise SystemExit("Uncommitted changes: the VM trains HEAD, so commit first.")
-    sha = git("rev-parse", "HEAD")
+    if sys.platform == "darwin":
+        subprocess.Popen(["caffeinate", "-i", "-w", str(os.getpid())])
     git("fetch", "-q", "origin")
     token = hf_token()
-    seeds = random.SystemRandom().sample(range(10**6), args.seeds)
-    tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
-    out_dir = REPO_ROOT / "data" / "assets" / "runs" / tag
+    if args.resume:
+        tag, sha, seeds = args.resume, args.sha, args.random_seeds
+    else:
+        sha = git("rev-parse", "HEAD")
+        seeds = random.SystemRandom().sample(range(10**6), args.seeds)
+        tag = datetime.now(UTC).strftime(f"colab-%Y%m%d-%H%M%S-{args.gpu}-{args.model}-v{args.version}")
+    out_dir = runs_dir / tag
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "run.json").write_text(json.dumps({"sha": sha, "random_seeds": seeds} | {
+        name: getattr(args, name) for name in ("model", "version", "epochs", "patience", "val_ratio", "arch")}))
     log(f"seeds {seeds}; artifacts -> {out_dir.relative_to(REPO_ROOT)}")
 
-    rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu, args.high_mem)
+    archive, state = out_dir / "colab_out.tgz", out_dir / STATE
     started = time.time()
-    try:
-        rt.create()
-        setup(rt, sha, token, kind)
-        train(rt, seeds, args, kind)
-        export(rt, seeds, kind)
-        out_dir.mkdir(parents=True, exist_ok=True)
-        archive = out_dir / "colab_out.tgz"
-        rt.download("/content/colab_out.tgz", archive)
-    finally:
-        if args.keep:
-            log(f"--keep: runtime {rt.name} is still running; stop it with: colab stop -s {rt.name}")
-        else:
-            rt.stop()
-        log(f"runtime time {(time.time() - started) / 60:.1f} min")
+    for number in range(1, RUNTIMES + 1):
+        rt = Runtime(f"train-{datetime.now(UTC):%m%d%H%M%S}", args.gpu, args.high_mem)
+        try:
+            rt.create()
+            setup(rt, sha, token, kind)
+            if state.exists():
+                restore_state(rt, state)
+            train(rt, seeds, args, kind, state)
+            export(rt, seeds, kind)
+            download_archive(rt, "/content/colab_out.tgz", archive)
+            break
+        except RuntimeError as e:
+            log(f"runtime {number}/{RUNTIMES} failed: {str(e)[-500:].strip()}")
+            if number == RUNTIMES:
+                raise
+        finally:
+            if args.keep:
+                log(f"--keep: runtime {rt.name} is still running; stop it with: colab stop -s {rt.name}")
+            else:
+                rt.stop()
+            log(f"{(time.time() - started) / 60:.1f} min since the start")
+        time.sleep(120)
+        wait_online()
 
     with tarfile.open(archive) as tar:
         tar.extractall(out_dir, filter="data")
     for item in (out_dir / "out").iterdir():
         item.replace(out_dir / item.name)
     (out_dir / "out").rmdir()
+    state.unlink(missing_ok=True)
     runs = import_runs(out_dir / "mlruns", kind.experiment)
     gate(out_dir, seeds, kind)
     report(out_dir, runs, seeds, kind)

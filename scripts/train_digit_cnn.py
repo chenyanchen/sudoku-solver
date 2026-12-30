@@ -26,6 +26,7 @@ from scripts._paths import (
     DEFAULT_CORNERS, SOURCES, SOURCE_IMAGES, TRAIN_SOURCES, load_corner_labels, repo_relative, resolve_image_path,
 )
 from scripts._provenance import file_sha256, git_state
+from scripts._resume import Progress
 from scripts._tracking import use_repo_mlruns
 
 from scripts.digit_augment import IGNORED, GridSample, augmented, cells_of, padded_warp
@@ -247,6 +248,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--patience", type=int, default=60)
     parser.add_argument("--version", type=str, default="1.0.0")
+    parser.add_argument("--state", type=Path, help="Kept after each epoch; if it exists, training goes on from it")
     parser.add_argument(
         "--allow-dirty", action="store_true",
         help="Train with uncommitted changes; the diff is logged as git_diff.patch",
@@ -315,9 +317,10 @@ def main() -> int:
 
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
+    progress = Progress(args.state, args.seed, model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler)
 
     use_repo_mlruns("sudoku-digit-cnn")
-    with mlflow.start_run() as run:
+    with mlflow.start_run(run_id=progress.run_id) as run:
         mlflow.log_params({
             "lr": args.lr,
             "batch_cells": args.batch_cells,
@@ -362,12 +365,14 @@ def main() -> int:
             "val": [name for name, grid in labels_by_image.items() if json.dumps(grid) in val_sources],
         }, "split.json")
 
-        best_score = -1.0
-        best_state = None
-        best_confusion: list[list[int]] = []
-        epochs_no_improve = 0
+        best_score = progress.kept.get("best_score", -1.0)
+        best_state = progress.kept.get("best_state")
+        best_confusion: list[list[int]] = progress.kept.get("best_confusion", [])
+        epochs_no_improve = progress.kept.get("epochs_no_improve", 0)
+        if not progress.epoch:
+            progress.save(0, run.info.run_id)
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(progress.epoch + 1, args.epochs + 1):
             epoch_start = time.time()
             model.train()
             train_loss = 0.0
@@ -437,6 +442,8 @@ def main() -> int:
                 epochs_no_improve = 0
             else:
                 epochs_no_improve += 1
+            progress.save(epoch, run.info.run_id, best_score=best_score, best_state=best_state,
+                          best_confusion=best_confusion, epochs_no_improve=epochs_no_improve)
 
             if epochs_no_improve >= args.patience:
                 print(f"Early stop triggered at epoch={epoch}")
