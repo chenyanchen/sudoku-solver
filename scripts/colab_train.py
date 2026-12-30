@@ -87,7 +87,7 @@ KINDS = {
     # It learns from real 9x9 grids, and the letters from synthetic 16x16 ones (scripts/synth_16x16_grids.py).
     "digit-cnn": Kind("sudoku-digit-cnn",
                       f"scripts/train_digit_cnn.py --extra data/{SYNTH_16}/labels.json data/{SYNTH_16}/corners.csv"
-                      " --source lexski-train --repeats 2",
+                      " --source lexski-train --arch grid_gray_32-p-64-64-p-128-128-p-256-256",
                       "scripts/export_digit_cnn_onnx.py", "DIGIT_CNN_MODEL_PATH", "digit-cnn", 60, 60, 0.05,
                       ("train", SYNTH_16, SOURCES)),
     "grid-cnn": Kind("sudoku-grid-cnn",

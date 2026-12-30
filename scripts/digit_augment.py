@@ -159,12 +159,12 @@ def _photographed(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
         across, down = (np.linspace(*rng.uniform(0.25, 0.5, 2), n, dtype=np.float32) for _ in range(2))
         x = cv2.multiply(x, cv2.merge([across[None] + down[:, None]] * 3), dtype=cv2.CV_8U)
     blur = rng.random()
-    if blur < 0.2:
-        small = round(n * rng.uniform(0.35, 0.8))
+    if blur < 0.25:  # down to 12 pixels per cell, like a newspaper photographed out of focus
+        small = round(n * rng.uniform(0.25, 0.8))
         x = cv2.resize(cv2.resize(x, (small, small), interpolation=cv2.INTER_AREA), (n, n))
-    elif blur < 0.4:
-        x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.4, 1.8))
-    elif blur < 0.5:  # a hand that moved
+    elif blur < 0.45:
+        x = cv2.GaussianBlur(x, (0, 0), rng.uniform(0.4, 2.5))
+    elif blur < 0.55:  # a hand that moved
         length, angle = int(rng.integers(3, 9)), rng.uniform(0, np.pi)
         kernel = np.zeros((9, 9), np.float32)
         dx, dy = np.cos(angle) * length / 2, np.sin(angle) * length / 2
