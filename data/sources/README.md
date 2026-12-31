@@ -18,12 +18,12 @@ uv run python scripts/eval_sources.py                       # wicht and lexski-v
 uv run python scripts/eval_sources.py --source lexski-test  # only to report
 ```
 
-Baseline, 2026-12-30: Grid CNN 20261230.1, Digit CNN 20261229.1, Cage CNN 20261229.1, trained without any of these images.
+Images read exactly, and `steady` in brackets: the share read exactly over eight slightly changed copies of each image.
 
-| Source | Exact | 95 % interval | Steady |
-|---|---|---|---|
-| `wicht` | 195 / 200 = 97.5 % | 94–99 % | 91.1 % |
-| `lexski-val` | 160 / 199 = 80.4 % | 74–85 % | 73.5 % |
-| `lexski-test` | 150 / 194 = 77.3 % | 71–83 % | 71.9 % |
+| Source | 2026-12-30, trained without any of these images | 20261231.1, all three models |
+|---|---|---|
+| `wicht` | 195 / 200 = 97.5 % (91.1 %) | 199 / 200 = 99.5 % (97.2 %) |
+| `lexski-val` | 160 / 199 = 80.4 % (73.5 %) | 180 / 199 = 90.5 % (90.1 %) |
+| `lexski-test` | 150 / 194 = 77.3 % (71.9 %) | 178 / 194 = 91.8 % (88.3 %) |
 
-`steady` is the share read exactly over eight slightly changed copies of each image. What `lexski-val` misses: mostly handwritten digits, then the corners of a board of wooden tiles, and a single pencil mark in the middle of its cell taken for a given.
+The first column: Grid CNN 20261230.1, Digit CNN and Cage CNN 20261229.1. The second was trained on `lexski-train`, so only `wicht` still stands for a source the models know nothing of. What `lexski-val` misses now: single digits in 14 of 19 images, then corners.
