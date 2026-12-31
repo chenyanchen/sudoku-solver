@@ -31,8 +31,11 @@ if str(REPO_ROOT) not in sys.path:
 
 from backend.cv.grid_cnn_arch import SIZES
 from backend.cv.grid_cnn import crop_around, image_order
-from scripts._paths import DATA_IMAGE_DIR, DEFAULT_CORNERS, load_corner_labels
+from scripts._paths import (
+    DATA_IMAGE_DIR, DEFAULT_CORNERS, SOURCES, SOURCE_IMAGES, TRAIN_SOURCES, load_corner_labels,
+)
 from scripts._provenance import file_sha256, file_sha256_many, git_state
+from scripts._resume import Progress
 from scripts._tracking import use_repo_mlruns
 
 DEFAULT_LABELS = REPO_ROOT / "data" / "labels" / "sudoku_labels.json"
@@ -240,6 +243,18 @@ def load_dataset(corners_path: Path, images_dir: Path = DATA_IMAGE_DIR) -> list[
     return samples
 
 
+def load_sources(sources: list[str]) -> list[Sample]:
+    """The images of data/sources/<source>.json, with their labeled corners."""
+    samples = []
+    for source in sources:
+        for name, label in json.loads((SOURCES / f"{source}.json").read_text()).items():
+            path = SOURCE_IMAGES / source / name
+            if not path.exists():
+                raise FileNotFoundError(f"{source}/{name}: pull assets/{SOURCE_IMAGES.name} with scripts/sync_data.py")
+            samples.append(Sample(path, np.float32(label["corners"]), len(label["givens"])))
+    return samples
+
+
 def split_dataset(samples, labels_path: Path, val_ratio: float, seed: int):
     """Split by puzzle, so copies of one grid (rescaled, re-photographed) stay together.
 
@@ -248,6 +263,9 @@ def split_dataset(samples, labels_path: Path, val_ratio: float, seed: int):
     more data is compared with the previous one on the same val images.
     """
     grids = {Path(name).name: json.dumps(grid) for name, grid in json.loads(labels_path.read_text()).items()}
+    for source in TRAIN_SOURCES:
+        labels = json.loads((SOURCES / f"{source}.json").read_text())
+        grids |= {name: json.dumps([[int(v) for v in row] for row in label["givens"]]) for name, label in labels.items()}
     groups = {grids.get(s.path.name, s.path.name) for s in samples}
 
     def draw(group: str) -> float:
@@ -493,6 +511,8 @@ def parse_args():
     parser.add_argument("--synth", type=Path, default=None,
                         help="Synthetic data from scripts/synth_grid_cnn_data.py, added to training only")
     parser.add_argument("--real-repeat", type=int, default=10, help="Real training images per epoch, as copies")
+    parser.add_argument("--source", nargs="*", default=[], choices=TRAIN_SOURCES, help="Files of data/sources/ to train on too")
+    parser.add_argument("--source-repeat", type=int, default=2, help="Copies of their images per epoch")
     parser.add_argument("--epochs", type=int, default=40)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--head-lr", type=float, default=1e-3)
@@ -506,6 +526,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--patience", type=int, default=40)
     parser.add_argument("--version", type=str, default="2.0.0")
+    parser.add_argument("--state", type=Path, help="Kept after each epoch; if it exists, training goes on from it")
     parser.add_argument(
         "--allow-dirty", action="store_true",
         help="Train with uncommitted changes; the diff is logged as git_diff.patch",
@@ -531,6 +552,7 @@ def main() -> int:
 
     samples = load_dataset(args.corners)
     train_samples, val_samples = split_dataset(samples, args.labels, args.val_ratio, args.seed)
+    source_train, source_val = split_dataset(load_sources(args.source), args.labels, args.val_ratio, args.seed)
     synth_samples = load_synthetic(args.synth) if args.synth else []
     synth_val, synth_samples = synth_samples[::SYNTH_VAL_EVERY], [
         s for i, s in enumerate(synth_samples) if i % SYNTH_VAL_EVERY]
@@ -544,6 +566,10 @@ def main() -> int:
     halves = {"partial": True, "close": lambda i: i % 2}
     partial = [CornerDataset(train_samples, augment=True, size=size, rng=rng, **halves).impl for _ in range(PARTIAL_DRAWS)]
     train_sets = [d for k in range(args.real_repeat) for d in (whole, close[k % len(close)])] + beside + partial
+    if source_train:
+        # Not what lies beside their grids: nobody has looked whether that is another grid.
+        train_sets += [CornerDataset(source_train, augment=True, size=size, close=lambda i, near=near: near, rng=rng).impl
+                       for _ in range(args.source_repeat) for near in (False, True)]
     if synth_samples:
         train_sets.append(CornerDataset(synth_samples[::PARTIAL_EVERY], augment=True, size=size, rng=rng, **halves).impl)
         train_sets.append(CornerDataset(synth_samples, augment=True, size=size, close=lambda i: i % 2, rng=rng).impl)
@@ -557,6 +583,8 @@ def main() -> int:
                 for name, options in val_sets.items()}
     if synth_val:
         val_sets["synth"] = CornerDataset(synth_val, augment=False, size=size, close=lambda i: i % 2, rng=rng).impl
+    if source_val:
+        val_sets["source"] = CornerDataset(source_val, augment=False, size=size, close=lambda i: i % 2, rng=rng).impl
     val_loaders = {name: DataLoader(data, batch_size=args.batch_size) for name, data in val_sets.items()}
 
     from backend.cv.grid_cnn_arch import create_corner_model
@@ -564,9 +592,6 @@ def main() -> int:
     model = model.to(device, memory_format=memory_format(device))
     head = [p for name, p in model.named_parameters() if not name.startswith("backbone.")]
 
-    # Phase 1: freeze backbone
-    for param in model.backbone.parameters():
-        param.requires_grad = args.freeze_epochs == 0
     optimizer = torch.optim.AdamW([
         {"params": model.backbone.parameters(), "lr": args.backbone_lr},
         {"params": head, "lr": args.head_lr},
@@ -574,9 +599,13 @@ def main() -> int:
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=args.epochs)
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
+    progress = Progress(args.state, args.seed, model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler)
+    # Phase 1: freeze backbone
+    for param in model.backbone.parameters():
+        param.requires_grad = progress.epoch >= args.freeze_epochs
 
     use_repo_mlruns("sudoku-grid-cnn")
-    with mlflow.start_run() as run:
+    with mlflow.start_run(run_id=progress.run_id) as run:
         mlflow.log_params({
             "arch": args.arch,
             "epochs": args.epochs,
@@ -592,6 +621,10 @@ def main() -> int:
             "version": args.version,
             "num_train": len(train_samples),
             "num_val": len(val_samples),
+            "sources": " ".join(args.source),
+            "source_repeat": args.source_repeat,
+            "num_source_train": len(source_train),
+            "num_source_val": len(source_val),
             "num_synth": len(synth_samples),
             "num_synth_val": len(synth_val),
             "real_repeat": args.real_repeat,
@@ -608,19 +641,22 @@ def main() -> int:
         }
         if args.synth:
             tags["synth_labels_sha256"] = file_sha256(args.synth / "labels.csv")
+        tags |= {f"{source}_sha256": file_sha256(SOURCES / f"{source}.json") for source in args.source}
         mlflow.set_tags(tags)
         if git_diff:
             mlflow.log_text(git_diff, "git_diff.patch")
         mlflow.log_dict({
-            "train": sorted(s.path.name for s in train_samples),
-            "val": sorted(s.path.name for s in val_samples),
+            "train": sorted(s.path.name for s in train_samples + source_train),
+            "val": sorted(s.path.name for s in val_samples + source_val),
         }, "split.json")
 
-        best_score = -1.0
-        best_state = None
-        epochs_no_improve = 0
+        best_score = progress.kept.get("best_score", -1.0)
+        best_state = progress.kept.get("best_state")
+        epochs_no_improve = progress.kept.get("epochs_no_improve", 0)
+        if not progress.epoch:
+            progress.save(0, run.info.run_id)
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(progress.epoch + 1, args.epochs + 1):
             epoch_start = time.time()
             if epoch == args.freeze_epochs + 1 and args.freeze_epochs:
                 for param in model.backbone.parameters():
@@ -656,14 +692,17 @@ def main() -> int:
             val_loss = float(np.mean(losses))
             metrics = compute_metrics(*results["whole"][0], size)
             metrics["close_warp_iou"] = compute_metrics(*results["close"][0], size)["warp_iou"]
+            if "source" in results:
+                metrics["source_warp_iou"] = compute_metrics(*results["source"][0], size)["warp_iou"]
             real = [r for name, r in results.items() if name.startswith(("whole", "close"))]
             metrics["turns_acc"] = float(np.mean([np.mean(p == t) for _, (p, t), _ in real]))
-            for name in ("whole", "close", "beside", "partial", "synth"):
+            for name in ("whole", "close", "beside", "partial", "synth", "source"):
                 if name in results:
                     p, t = results[name][2]
                     metrics[f"size_acc_{name}"] = float(np.mean(p == t))
             sizes_acc = [v for k, v in metrics.items() if k.startswith("size_acc_")]
-            score = float(np.mean([metrics["warp_iou"], metrics["close_warp_iou"], metrics["turns_acc"], np.mean(sizes_acc)]))
+            ious = [v for k, v in metrics.items() if k.endswith("warp_iou")]
+            score = float(np.mean([*ious, metrics["turns_acc"], np.mean(sizes_acc)]))
             epoch_duration = time.time() - epoch_start
 
             print(
@@ -696,6 +735,8 @@ def main() -> int:
                 epochs_no_improve = 0
             else:
                 epochs_no_improve += 1
+            progress.save(epoch, run.info.run_id, best_score=best_score, best_state=best_state,
+                          epochs_no_improve=epochs_no_improve)
             if epochs_no_improve >= args.patience:
                 print(f"Early stop at epoch={epoch}")
                 break

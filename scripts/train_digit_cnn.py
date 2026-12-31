@@ -22,8 +22,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts._paths import DEFAULT_CORNERS, load_corner_labels, repo_relative, resolve_image_path
+from scripts._paths import (
+    DEFAULT_CORNERS, SOURCES, SOURCE_IMAGES, TRAIN_SOURCES, load_corner_labels, repo_relative, resolve_image_path,
+)
 from scripts._provenance import file_sha256, git_state
+from scripts._resume import Progress
 from scripts._tracking import use_repo_mlruns
 
 from scripts.digit_augment import IGNORED, GridSample, augmented, cells_of, padded_warp
@@ -122,6 +125,19 @@ def build_samples(labels_path: Path, corners_path: Path = DEFAULT_CORNERS) -> li
             raise ValueError(f"Missing ground-truth corners for {image_name}")
         warp = padded_warp(image, corners * [image.shape[1], image.shape[0]], len(grid))
         samples.append(GridSample(warp, np.array(grid), json.dumps(grid)))
+    return samples
+
+
+def source_samples(source: str) -> dict[str, GridSample]:
+    """image -> grid of data/sources/<source>.json, warped from its labeled corners."""
+    samples = {}
+    for name, label in json.loads((SOURCES / f"{source}.json").read_text()).items():
+        image = cv2.imread(str(SOURCE_IMAGES / source / name))
+        if image is None:
+            raise FileNotFoundError(f"{source}/{name}: pull assets/{SOURCE_IMAGES.name} with scripts/sync_data.py")
+        grid = [[int(v) for v in row] for row in label["givens"]]
+        warp = padded_warp(image, np.float32(label["corners"]) * image.shape[1::-1], len(grid))
+        samples[f"{source}/{name}"] = GridSample(warp, np.array(grid), json.dumps(grid))
     return samples
 
 
@@ -232,6 +248,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--patience", type=int, default=60)
     parser.add_argument("--version", type=str, default="1.0.0")
+    parser.add_argument("--state", type=Path, help="Kept after each epoch; if it exists, training goes on from it")
     parser.add_argument(
         "--allow-dirty", action="store_true",
         help="Train with uncommitted changes; the diff is logged as git_diff.patch",
@@ -244,6 +261,9 @@ def parse_args() -> argparse.Namespace:
         "--extra", nargs=2, action="append", default=[], metavar=("LABELS", "CORNERS"),
         help="Another labeled dataset with its corner CSV, e.g. synthetic 16x16 grids",
     )
+    parser.add_argument("--source", nargs="*", default=[], choices=TRAIN_SOURCES, help="Files of data/sources/ to train on too")
+    parser.add_argument("--source-repeats", type=int, default=2,
+                        help="Augmented copies of their grids per epoch: fewer, or they crowd out what people send")
     parser.add_argument(
         "--num-classes", type=int, default=17,
         help="17: blank, 1-9, and A-G as 10-16. 10 for a model of 9x9 grids only",
@@ -271,12 +291,16 @@ def main() -> int:
     samples = [
         sample for labels_path, corners_path in datasets for sample in build_samples(labels_path, corners_path)
     ]
+    from_sources = {name: sample for source in args.source for name, sample in source_samples(source).items()}
+    samples += from_sources.values()
     if max(sample.labels.max() for sample in samples) >= args.num_classes:
         raise ValueError(f"Labels exceed --num-classes {args.num_classes}")
     train_samples, val_samples = grouped_split(samples, args.val_ratio, args.seed)
+    outside = {id(sample) for sample in from_sources.values()}
+    copies = [s for s in train_samples for _ in range(args.source_repeats if id(s) in outside else args.repeats)]
     train_loader = DataLoader(
-        GridDataset(train_samples, args.repeats),
-        batch_sampler=SizeBatches(train_samples, args.repeats, args.batch_cells, shuffle=True),
+        GridDataset(copies, 1),
+        batch_sampler=SizeBatches(copies, 1, args.batch_cells, shuffle=True),
         num_workers=args.workers, persistent_workers=args.workers > 0, worker_init_fn=_one_thread,
     )
     val_loader = DataLoader(GridDataset(val_samples), batch_sampler=SizeBatches(val_samples, 1, args.batch_cells))
@@ -293,9 +317,10 @@ def main() -> int:
 
     amp = args.amp and device.type == "cuda"
     scaler = torch.amp.GradScaler(device.type, enabled=amp)
+    progress = Progress(args.state, args.seed, model=model, optimizer=optimizer, scheduler=scheduler, scaler=scaler)
 
     use_repo_mlruns("sudoku-digit-cnn")
-    with mlflow.start_run() as run:
+    with mlflow.start_run(run_id=progress.run_id) as run:
         mlflow.log_params({
             "lr": args.lr,
             "batch_cells": args.batch_cells,
@@ -319,30 +344,35 @@ def main() -> int:
             "corners": repo_relative(args.corners),
             "num_classes": args.num_classes,
             "extra": json.dumps([[repo_relative(Path(l)), repo_relative(Path(c))] for l, c in args.extra]),
+            "sources": " ".join(args.source),
+            "source_repeats": args.source_repeats,
         })
         mlflow.set_tags({
             **git_tags,
             "labels_sha256": file_sha256(args.labels),
             "corners_sha256": file_sha256(args.corners),
             **{f"extra{i}_labels_sha256": file_sha256(Path(l)) for i, (l, _) in enumerate(args.extra)},
+            **{f"{source}_sha256": file_sha256(SOURCES / f"{source}.json") for source in args.source},
         })
         if git_diff:
             mlflow.log_text(git_diff, "git_diff.patch")
         labels_by_image = {
             name: grid for labels_path, _ in datasets for name, grid in json.loads(labels_path.read_text()).items()
-        }
+        } | {name: sample.labels.tolist() for name, sample in from_sources.items()}
         val_sources = {sample.source for sample in val_samples}
         mlflow.log_dict({
             "train": [name for name, grid in labels_by_image.items() if json.dumps(grid) not in val_sources],
             "val": [name for name, grid in labels_by_image.items() if json.dumps(grid) in val_sources],
         }, "split.json")
 
-        best_score = -1.0
-        best_state = None
-        best_confusion: list[list[int]] = []
-        epochs_no_improve = 0
+        best_score = progress.kept.get("best_score", -1.0)
+        best_state = progress.kept.get("best_state")
+        best_confusion: list[list[int]] = progress.kept.get("best_confusion", [])
+        epochs_no_improve = progress.kept.get("epochs_no_improve", 0)
+        if not progress.epoch:
+            progress.save(0, run.info.run_id)
 
-        for epoch in range(1, args.epochs + 1):
+        for epoch in range(progress.epoch + 1, args.epochs + 1):
             epoch_start = time.time()
             model.train()
             train_loss = 0.0
@@ -412,6 +442,8 @@ def main() -> int:
                 epochs_no_improve = 0
             else:
                 epochs_no_improve += 1
+            progress.save(epoch, run.info.run_id, best_score=best_score, best_state=best_state,
+                          best_confusion=best_confusion, epochs_no_improve=epochs_no_improve)
 
             if epochs_no_improve >= args.patience:
                 print(f"Early stop triggered at epoch={epoch}")
